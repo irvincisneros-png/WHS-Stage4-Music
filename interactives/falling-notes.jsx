@@ -837,6 +837,127 @@
     }
   }
 
+  /* ------------------------------------------------------------ hands (an optional guide over the keyboard)
+     Two drawn hands play along. Each glides to where its next notes are, and the
+     finger that plays a note presses the key and shows its finger number. The
+     fingering comes from where the hand sits (one finger over each white key),
+     so it is a simple guide, not a teacher's fingering. */
+  const SKIN = [ // swatch colours for the skin-tone choice (the 3D hands use matching tones)
+    ["#f7dcc8", "#f1c7ab", "#b97f61"],
+    ["#ecc39c", "#d9a077", "#9c6743"],
+    ["#c48c66", "#a8714c", "#653b23"],
+    ["#85593d", "#6b432b", "#36200f"],
+  ];
+  const FINGER_ORDER = { R: [1, 2, 3, 4, 5], L: [5, 4, 3, 2, 1] };  // finger numbers, left to right along the keys
+  /* room under the keyboard for the palms */
+  const handShelf = (h) => Math.round(Math.max(44, Math.min(150, h * 0.19)));
+
+  function firstFrom(notes, b) { // index of the first note that starts at or after beat b
+    let lo = 0, hi = notes.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (notes[mid].start < b) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+
+  /* the notes one hand is playing or about to play: their key centres, and the keys held down now */
+  function handPlan(g, geo, hand) {
+    const notes = g.notes, beat = g.beat, keys = geo.keys, xs = [], press = [];
+    const at = (n) => keys[n.midi].x + keys[n.midi].w / 2;
+    for (let i = firstFrom(notes, beat - 8 * g.bpb); i < notes.length; i++) {
+      const n = notes[i];
+      if (n.start > beat + 0.6) break;
+      if (n.hand !== hand || !keys[n.midi] || n.start + n.dur <= beat) continue;
+      xs.push(at(n));
+      if (n.start <= beat + 0.02) press.push(n.midi);
+    }
+    if (!xs.length) { // nothing now: get ready over the next notes, if they come within two bars
+      for (let i = firstFrom(notes, beat); i < notes.length; i++) {
+        const n = notes[i];
+        if (n.start > beat + 2 * g.bpb) break;
+        if (n.hand !== hand || !keys[n.midi]) continue;
+        if (xs.length && n.start > notes[i - 1].start + 0.05) break;
+        xs.push(at(n));
+      }
+    }
+    return { xs, press };
+  }
+
+  /* move both hands and their fingers on by dt seconds */
+  function stepHands(g, geo, dt) {
+    const st = g.handSt || (g.handSt = {}), kw = geo.kw, keys = geo.keys, ease = (rate) => 1 - Math.exp(-dt * rate);
+    ["L", "R"].forEach((hd) => {
+      const s = st[hd] || (st[hd] = { x0: 0, sp: kw, tx: 0, tsp: kw, drop: 1, on: false, f: [0, 1, 2, 3, 4].map(() => ({ dx: 0, pr: 0, bl: 0, m: null })) });
+      if (s.kw !== kw) { s.kw = kw; s.on = false; s.drop = 1; } // new size: start again
+      const p = handPlan(g, geo, hd);
+      if (p.xs.length) {
+        const lo = Math.min.apply(null, p.xs), hi = Math.max.apply(null, p.xs);
+        const tsp = Math.max(kw, Math.min(kw * 1.6, (hi - lo) / 4)), slack = kw * 0.3;
+        const fresh = !s.on || s.drop > 0.85;
+        let tx = fresh ? (lo + hi) / 2 - 2 * tsp : s.tx;
+        // move only as far as needed, as a pianist would
+        if (lo < tx - slack) tx = lo;
+        if (hi > tx + 4 * tsp + slack) tx = hi - 4 * tsp;
+        tx = Math.max(kw * 0.5, Math.min(geo.W - kw * 0.5 - 4 * tsp, tx));
+        s.tx = tx; s.tsp = tsp;
+        if (fresh) { s.x0 = tx; s.sp = tsp; }
+        s.on = true;
+      }
+      const idle = !p.xs.length;
+      s.drop += ((idle ? 1 : 0) - s.drop) * ease(idle ? 2.5 : 9);
+      s.x0 += (s.tx - s.x0) * ease(14); s.sp += (s.tsp - s.sp) * ease(10);
+      // one finger for each held key: the finger over it, or the nearest free one
+      const taken = [null, null, null, null, null];
+      p.press.sort((a, b) => a - b).forEach((m) => {
+        let i = Math.max(0, Math.min(4, Math.round((keys[m].x + keys[m].w / 2 - s.tx) / s.tsp)));
+        if (taken[i] != null) {
+          let j = -1;
+          for (let d = 1; d < 5 && j < 0; d++) { if (i + d < 5 && taken[i + d] == null) j = i + d; else if (i - d >= 0 && taken[i - d] == null) j = i - d; }
+          if (j < 0) return;
+          i = j;
+        }
+        taken[i] = m;
+      });
+      s.f.forEach((f, i) => {
+        const m = taken[i], k = m != null ? keys[m] : null;
+        const tdx = k ? k.x + k.w / 2 - (s.x0 + i * s.sp) : 0;
+        f.dx += (tdx - f.dx) * ease(22);
+        f.pr += ((k ? 1 : 0) - f.pr) * ease(28);
+        f.bl += ((k && k.black ? 1 : 0) - f.bl) * ease(20);
+        if (k) f.m = m;
+      });
+    });
+  }
+
+  /* the floor under the keyboard, where the palms rest */
+  function drawShelf(c, geo, dark, fullH) {
+    const y = geo.H, h = fullH - y; if (h <= 0) return;
+    const q = c.createLinearGradient(0, y, 0, fullH);
+    q.addColorStop(0, dark ? "#151827" : "#e2ded4"); q.addColorStop(1, dark ? "#06070c" : "#cdc8bb");
+    c.fillStyle = q; c.fillRect(0, y, geo.W, h);
+    const sh = c.createLinearGradient(0, y, 0, y + Math.min(14, h));
+    sh.addColorStop(0, "rgba(0,0,0,0.38)"); sh.addColorStop(1, "rgba(0,0,0,0)");
+    c.fillStyle = sh; c.fillRect(0, y, geo.W, Math.min(14, h));
+  }
+
+  /* finger numbers: a small badge on each key a finger is playing, just above the fingertip */
+  function drawFingerBadges(c, g, geo) {
+    const st = g.handSt; if (!st || geo.kw < 15) return;
+    const hitY = geo.H - geo.kbH;
+    ["L", "R"].forEach((hd) => {
+      const s = st[hd]; if (!s || !s.on || s.drop > 0.5) return;
+      s.f.forEach((f, i) => {
+        if (f.pr < 0.5 || f.m == null) return;
+        const k = geo.keys[f.m]; if (!k) return;
+        const r = Math.max(7, Math.min(11, geo.kw * 0.34)), x = k.x + k.w / 2, y = hitY + (k.black ? geo.blackH * 0.22 : geo.blackH + r * 0.2);
+        c.globalAlpha = Math.min(1, (f.pr - 0.5) * 3);
+        c.fillStyle = HANDS[hd].deep; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = "rgba(255,255,255,0.92)"; c.lineWidth = 1.5; c.stroke();
+        c.fillStyle = "#fff"; c.font = "800 " + Math.round(r * 1.3) + "px " + FONT; c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillText(String(FINGER_ORDER[hd][i]), x, y + 0.5);
+        c.textAlign = "left"; c.globalAlpha = 1;
+      });
+    });
+  }
+
   /* ------------------------------------------------------------ stave (optional strip of written music) */
   /* The same notes as the falling bars, written on a stave that scrolls past a
      "now" line. Right hand = treble, left hand = bass, in the hand colours.
@@ -1327,6 +1448,7 @@
 
   /* ------------------------------------------------------------ small UI bits */
   const ICONS = {
+    hand: <path d="M8 12.5V6a1.4 1.4 0 0 1 2.8 0v5.5M10.8 11V4.4a1.4 1.4 0 0 1 2.8 0V11M13.6 11V5.6a1.4 1.4 0 0 1 2.8 0V12M16.4 10a1.4 1.4 0 0 1 2.8 0v4.6a6.4 6.4 0 0 1-6.4 6.4h-1.2a6 6 0 0 1-4.7-2.3l-2.6-3.4a1.5 1.5 0 0 1 2.3-1.9L8 15" />,
     stave: <g><path d="M3 6h18M3 10h18M3 14h18M3 18h18" strokeWidth="1.4" /><ellipse cx="14" cy="16" rx="2.6" ry="2" fill="currentColor" transform="rotate(-20 14 16)" /><path d="M16.4 15.4V5" /></g>,
     tempo: <g><path d="M9.2 3h5.6l4.2 18H5z" /><path d="M12 16l5.5-9.5" /><path d="M7.2 16h9.6" /></g>,
     play: <path d="M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z" fill="currentColor" stroke="none" />,
@@ -1516,6 +1638,14 @@
               <Switch label="Note names" checked={s.labels} onChange={s.setLabels} />
               <Switch label="Show the stave" checked={s.stave} onChange={s.setStave} hint="See the notes as written music, moving with the song." />
               {s.stave ? <Switch label="Letters under the notes" checked={s.staveNames} onChange={s.setStaveNames} hint="Each note on the stave shows its letter name." /> : null}
+              <Switch label="Show hands" checked={s.showHands} onChange={s.setShowHands} hint="Two hands play along on the keys. The number shows which finger to use." />
+              {s.showHands ? (
+                <div className="fn-row">
+                  <span className="fn-row-label">Hands</span>
+                  <Seg label="Skin tone of the hands" className="fn-tones" value={s.handTone} onChange={s.setHandTone} options={SKIN.map((t, i) => [i,
+                    <React.Fragment><i className="fn-swatch" aria-hidden="true" style={{ background: "radial-gradient(circle at 35% 30%, " + t[0] + ", " + t[1] + " 60%, " + t[2] + ")" }} /><span className="sr-only">{"Skin tone " + (i + 1)}</span></React.Fragment>])} />
+                </div>
+              ) : null}
               <div className="fn-row">
                 <span className="fn-row-label">Look</span>
                 <Seg label="Look" value={s.stage} onChange={s.setStage} options={[["dark", "Dark"], ["light", "Light"]]} />
@@ -1572,6 +1702,11 @@
     const [labels, setLabels] = React.useState(saved.labels !== false);
     const [stave, setStave] = React.useState(saved.staveOn !== false);   // on unless the player turned it off (new key: old saves had it off by default)
     const [staveNames, setStaveNames] = React.useState(saved.staveNames !== false);
+    const [showHands, setShowHands] = React.useState(saved.handsOn !== false);  // the drawn hands that play along
+    const [handTone, setHandTone] = React.useState(typeof saved.handTone === "number" ? saved.handTone : 0);
+    const handsRef = React.useRef(showHands); handsRef.current = showHands;
+    const toneRef = React.useRef(handTone); toneRef.current = handTone;
+    const hands3dRef = React.useRef(null);
     const [otherHand, setOtherHand] = React.useState(false);
     const [demo, setDemo] = React.useState(false);
     const [loop, setLoop] = React.useState(false);
@@ -1605,8 +1740,8 @@
     }, [hands, wait, speed, metro, labels, staveNames, otherHand, demo, loop, loopStart, loopEnd]);
     React.useEffect(() => {
       detRef.current.setSens(SENS_KEYS[sens]);
-      saveSettings({ sens, wait, metro, labels, staveOn: stave, staveNames });
-    }, [sens, wait, metro, labels, stave, staveNames]);
+      saveSettings({ sens, wait, metro, labels, staveOn: stave, staveNames, handsOn: showHands, handTone });
+    }, [sens, wait, metro, labels, stave, staveNames, showHands, handTone]);
 
     const hooks = React.useMemo(() => ({
       click: (acc) => { window.MusicAudio && window.MusicAudio.click(acc); },
@@ -1813,9 +1948,17 @@
           if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
           const c = cv.getContext("2d");
           c.setTransform(dpr, 0, 0, dpr, 0, 0);
-          if (!g.geo || g.geo.W !== w || g.geo.H !== h) g.geo = makeGeo(g, w, h, coarse);
+          // with hands on, the keyboard moves up to leave room for the palms underneath
+          const shelf = handsRef.current ? handShelf(h) : 0, gh = h - shelf;
+          if (!g.geo || g.geo.W !== w || g.geo.H !== gh) g.geo = makeGeo(g, w, gh, coarse);
           if (colors.stage !== stageRef.current) colors = stageColors(stageRef.current);
           draw(c, g, g.geo, colors, fx, now, reduce, dpr);
+          if (shelf) {
+            stepHands(g, g.geo, dt);
+            drawShelf(c, g.geo, colors.dark, h);
+            drawFingerBadges(c, g, g.geo);
+            if (window.FallingHands3D) window.FallingHands3D.render(hands3dRef.current, g, g.geo, h, toneRef.current);
+          }
         }
         // 3b) the stave strip, when it is switched on
         const sv = staveRef.current;
@@ -1859,6 +2002,10 @@
             finished: g.finished, listening: MIC.listening, song: g.key,
             keys: g.geo ? { whites: g.geo.whites.length, keyW: g.geo.kw, keyH: g.geo.kbH, from: g.geo.a, to: g.geo.b } : null,
           };
+        },
+        hands() {
+          const st = g.handSt || {}, one = (s) => (s ? { on: s.on, x0: Math.round(s.x0), drop: +s.drop.toFixed(2), pressed: s.f.map((f, i) => (f.pr > 0.5 ? FINGER_ORDER[s === st.L ? "L" : "R"][i] + ":" + f.m : null)).filter(Boolean) } : null);
+          return { shown: handsRef.current, L: one(st.L), R: one(st.R) };
         },
         stave() { const S = g.stave || (g.stave = buildStave(g)); return { key: S.k, mode: S.mode, items: S.items.length, on: !!staveRef.current }; },
         injectNotes(midis) { const now = performance.now(); return (midis || []).map((m) => onHeard(g, m, now, 0)); },
@@ -1944,6 +2091,10 @@
                 aria-pressed={stave} title={stave ? "Hide the written music" : "Show the notes as written music"}>
                 <Icon n="stave" size={18} /><span className="fn-stave-lbl">Stave</span>
               </button>
+              <button type="button" className={"fn-tempo-btn fn-stave-btn" + (showHands ? " on" : "")} onClick={() => setShowHands(!showHands)}
+                aria-pressed={showHands} title={showHands ? "Hide the hands" : "Show hands playing along on the keys"}>
+                <Icon n="hand" size={18} /><span className="fn-stave-lbl">Show hands</span>
+              </button>
               <Seg label="Hands" value={hands} onChange={setHands} options={[
                 ["L", <React.Fragment><i className="fn-dot l" aria-hidden="true" />Left</React.Fragment>],
                 ["R", <React.Fragment><i className="fn-dot r" aria-hidden="true" />Right</React.Fragment>],
@@ -1990,6 +2141,7 @@
               onPointerUp={onStageUp} onPointerCancel={onStageUp} onWheel={onStageWheel}
               aria-label={"Falling notes for " + g.name + ". " + status}
               style={{ width: size.w + "px", height: size.h + "px" }} />
+            {showHands ? <canvas ref={hands3dRef} className="fn-hands3d" aria-hidden="true" style={{ width: size.w + "px", height: size.h + "px" }} /> : null}
             <div className="fn-hud">
               <span className="fn-hud-start">
                 <span className="fn-pill fn-barlbl">
@@ -2086,7 +2238,7 @@
         {drawer ? (
           <SettingsDrawer onClose={() => setDrawer(false)} s={{
             wait, setWait, metro, setMetro, loop, setLoop, loopStart, loopEnd, setBar, totalBars,
-            labels, setLabels, stave, setStave, staveNames, setStaveNames, stage, setStage, sens, setSens, listening, level: snap.level || 0, micOk: !!snap.micOk,
+            labels, setLabels, stave, setStave, staveNames, setStaveNames, showHands, setShowHands, handTone, setHandTone, stage, setStage, sens, setSens, listening, level: snap.level || 0, micOk: !!snap.micOk,
             startListening, stopListening, otherHand, setOtherHand, demo, setDemo,
           }} />
         ) : null}

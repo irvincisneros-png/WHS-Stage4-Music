@@ -25,6 +25,7 @@ const sourceFiles = [
   "lib/falling-songs.jsx",
   "lib/falling-midi-songs.jsx",
   "lib/falling-core.jsx",
+  "lib/falling-hands3d.jsx",
   "interactives/falling-notes.jsx",
   "interactives/instrument-studios.jsx",
   "interactives/elements-explorer.jsx",
