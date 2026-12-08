@@ -86,6 +86,58 @@
         + "F4/.5 A4/.5 C5/.5 A4/.5 E4/.5 G4/.5 C5/.5 G4/.5 F4/.5 A4/.5 C5/.5 A4/.5 G4/.5 B4/.5 D5/.5 B4/.5 C5/4"),
       lh: S(rep(canonBass, 3) + " C3/4"),
     },
+    // Christmas carols (all public domain), simple class arrangements in C major
+    wishYou: {
+      name: "We Wish You a Merry Christmas", note: "Traditional English · public domain", bpm: 132, tag: "SEASONAL",
+      level: "Easy", beatsPerBar: 3,
+      rh: S("R/2 G4/1 C5/1 C5/.5 D5/.5 C5/.5 B4/.5 A4/1 A4/1 A4/1 D5/1 D5/.5 E5/.5 D5/.5 C5/.5 B4/1 G4/1 G4/1 "
+        + "E5/1 E5/.5 F5/.5 E5/.5 D5/.5 C5/1 A4/1 G4/.5 G4/.5 A4/1 D5/1 B4/1 C5/3"),
+      lh: S("R/3 C3/3 F2/3 D3/3 G2/3 E3/3 F2/3 G2/3 C3/3"),
+    },
+    deckHalls: {
+      name: "Deck the Halls", note: "Traditional Welsh · public domain", bpm: 116, tag: "SEASONAL",
+      level: "Easy",
+      rh: S(rep("G4/1.5 F4/.5 E4/1 D4/1 C4/1 D4/1 E4/1 C4/1 D4/.5 E4/.5 F4/.5 D4/.5 E4/1.5 D4/.5 C4/1 B3/1 C4/2", 2)
+        + " D4/1.5 E4/.5 F4/1 D4/1 E4/1.5 F4/.5 G4/1 D4/1 E4/.5 F#4/.5 G4/1 A4/.5 B4/.5 C5/1 B4/1 A4/1 G4/2"
+        + " G4/1.5 F4/.5 E4/1 D4/1 C4/1 D4/1 E4/1 C4/1 A4/.5 A4/.5 A4/.5 A4/.5 G4/1.5 F4/.5 E4/1 D4/1 C4/2"),
+      lh: S(rep("C3/4 C3/4 G2/2 C3/2 G2/2 C3/2", 2)
+        + " G2/4 C3/2 G2/2 C3/4 D3/2 G2/2"
+        + " C3/4 C3/4 F2/2 C3/2 G2/2 C3/2"),
+    },
+    wenceslas: {
+      name: "Good King Wenceslas", note: "Traditional (Piae Cantiones) · public domain", bpm: 108, tag: "SEASONAL",
+      level: "Easy",
+      rh: S(rep("C4 C4 C4 D4 C4 C4 G3/2 A3 G3 A3 B3 C4/2 C4/2", 2)
+        + " G4 F4 E4 D4 E4 D4 C4/2 A3 G3 A3 B3 C4/2 C4/2"
+        + " G3 G3 A3 B3 C4 C4 D4/2 G4 F4 E4 D4 C4/2 F4/2 C4/4"),
+      lh: S(rep("C3/4 C3/2 E3/2 F2/2 G2/2 C3/4", 2)
+        + " C3/2 G2/2 C3/4 F2/2 G2/2 C3/4"
+        + " C3/2 G2/2 C3/2 G2/2 C3/2 G2/2 A2/2 F2/2 C3/4"),
+    },
+    silentNight: {
+      name: "Silent Night", note: "Gruber · public domain", bpm: 84, tag: "SEASONAL",
+      level: "Medium", beatsPerBar: 3,
+      rh: S("G4/1.5 A4/.5 G4/1 E4/3 G4/1.5 A4/.5 G4/1 E4/3 D5/2 D5/1 B4/3 C5/2 C5/1 G4/3 "
+        + "A4/2 A4/1 C5/1.5 B4/.5 A4/1 G4/1.5 A4/.5 G4/1 E4/3 A4/2 A4/1 C5/1.5 B4/.5 A4/1 G4/1.5 A4/.5 G4/1 E4/3 "
+        + "D5/2 D5/1 F5/1.5 D5/.5 B4/1 C5/3 E5/3 C5/1.5 G4/.5 E4/1 G4/1.5 F4/.5 D4/1 C4/6"),
+      lh: S(rep("C3/3", 4) + " " + rep("G2/3", 2) + " " + rep("C3/3", 2) + " "
+        + rep("F2/3", 2) + " " + rep("C3/3", 2) + " " + rep("F2/3", 2) + " " + rep("C3/3", 2) + " "
+        + rep("G2/3", 2) + " " + rep("C3/3", 2) + " C3/3 G2/3 C3/6"),
+    },
+    firstNoel: {
+      name: "The First Noel", note: "Traditional English · public domain", bpm: 104, tag: "SEASONAL",
+      level: "Medium", beatsPerBar: 3,
+      rh: S("R/2 E4/.5 D4/.5 C4/1.5 D4/.5 E4/.5 F4/.5 G4/2 A4/.5 B4/.5 C5 B4 A4 G4/2 A4/.5 B4/.5 C5 B4 A4 G4 A4 B4 C5 G4 F4 E4/2 E4/.5 D4/.5 "
+        + "C4/1.5 D4/.5 E4/.5 F4/.5 G4/2 C5/.5 B4/.5 A4/2 A4/1 G4/3 C5 B4 A4 G4 A4 B4 C5 G4 F4 E4/3"),
+      lh: S("R/3 C3/3 G2/3 F2/3 C3/3 F2/3 G2/3 C3/3 C3/3 C3/3 G2/3 F2/3 C3/3 F2/3 G2/3 C3/3 C3/3"),
+    },
+    joyWorld: {
+      name: "Joy to the World", note: "Tune Antioch (Mason, after Handel) · public domain", bpm: 100, tag: "SEASONAL",
+      level: "Medium",
+      rh: S("C5/2 B4/1.5 A4/.5 G4/3 F4/1 E4/2 D4/2 C4/3 G4/1 A4/3 A4/1 B4/3 B4/1 C5/3 C5/1 "
+        + "C5 B4 A4 G4 G4/1.5 F4/.5 E4/1 C5/1 C5 B4 A4 G4 G4/1.5 F4/.5 E4/1 C5/1 A4/2 G4/1.5 F4/.5 E4/2 D4/2 C4/4"),
+      lh: S("C3/4 G2/4 C3/2 G2/2 C3/4 F2/4 G2/4 C3/4 C3/4 C3/4 C3/4 C3/2 G2/2 F2/4 G2/4 C3/4"),
+    },
     lastChristmasChords: {
       name: "Last Christmas (chords)", note: "Chords and bass only · Cmaj7, Am7, Dm9, G7 · no melody", bpm: 86, tag: "SEASONAL",
       level: "Hard",
