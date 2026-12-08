@@ -500,8 +500,55 @@
 
   function hash01(i) { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
 
+  /* Lazy-loaded photographic stage backdrops (public/falling-bg/) with instant Canvas2D fallback while loading */
+  const BG_URLS = {
+    christmas: "falling-bg/christmas.jpg",
+    spring: "falling-bg/spring.jpg",
+    concert: "falling-bg/concert.jpg",
+  };
+  const BG_CACHE = {};
+  let bgLoadVer = 0;
+  function getStagePhoto(theme) {
+    const key = theme === "christmas" ? "christmas" : theme === "spring" ? "spring" : "concert";
+    let rec = BG_CACHE[key];
+    if (!rec) {
+      const img = new Image();
+      rec = BG_CACHE[key] = { img, ok: false };
+      img.onload = () => { rec.ok = true; bgLoadVer++; };
+      img.src = BG_URLS[key];
+    }
+    return rec.ok ? rec.img : null;
+  }
+
   /* Paint the scenic atmospheric backdrop once into fx.bg (0 ms per-frame cost) */
   function paintBackdrop(b, W, hitY, dark, theme) {
+    const photo = getStagePhoto(theme);
+    if (photo && photo.naturalWidth > 0 && photo.naturalHeight > 0) {
+      const iw = photo.naturalWidth, ih = photo.naturalHeight;
+      const scale = Math.max(W / iw, hitY / ih);
+      const dw = iw * scale, dh = ih * scale;
+      const dx = (W - dw) * 0.5;
+      // Anchor spring slightly lower so the daffodils & lake stay framed above the keyboard
+      const dy = theme === "spring" ? (hitY - dh) * 0.72 : (hitY - dh) * 0.5;
+      b.drawImage(photo, dx, dy, dw, dh);
+      // Cinema scrim so glowing falling notes pop crisply over the photograph
+      if (dark) {
+        const scrim = b.createLinearGradient(0, 0, 0, hitY);
+        scrim.addColorStop(0, "rgba(4,7,15,0.46)");
+        scrim.addColorStop(0.55, "rgba(4,7,15,0.22)");
+        scrim.addColorStop(1, "rgba(4,7,15,0.42)");
+        b.fillStyle = scrim;
+        b.fillRect(0, 0, W, hitY);
+      } else {
+        const scrim = b.createLinearGradient(0, 0, 0, hitY);
+        scrim.addColorStop(0, "rgba(250,249,245,0.78)");
+        scrim.addColorStop(0.6, "rgba(248,247,242,0.72)");
+        scrim.addColorStop(1, "rgba(244,242,235,0.80)");
+        b.fillStyle = scrim;
+        b.fillRect(0, 0, W, hitY);
+      }
+      return true;
+    }
     const sky = b.createLinearGradient(0, 0, 0, hitY);
     if (theme === "christmas") {
       if (dark) {
@@ -737,21 +784,22 @@
     const b = bg.getContext("2d");
     b.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    paintBackdrop(b, W, hitY, dark, theme);
+    const hasPhoto = !!paintBackdrop(b, W, hitY, dark, theme);
 
     geo.whites.forEach((m) => {
       if (m % 12 !== 0 || (Math.floor(m / 12) % 2)) return;
-      b.fillStyle = dark ? "rgba(255,255,255,0.014)" : "rgba(30,40,70,0.016)";
+      b.fillStyle = dark ? (hasPhoto ? "rgba(255,255,255,0.008)" : "rgba(255,255,255,0.014)") : "rgba(30,40,70,0.014)";
       b.fillRect(keys[m].x, 0, Math.min(W - keys[m].x, kw * 7), hitY);
     });
     fx.blackL = [];
     for (let m = geo.a; m <= geo.b; m++) if (keys[m] && keys[m].black) fx.blackL.push(m);
-    b.fillStyle = dark ? "rgba(0,0,0,0.16)" : "rgba(30,40,70,0.022)";
+    b.fillStyle = dark ? (hasPhoto ? "rgba(0,0,0,0.10)" : "rgba(0,0,0,0.16)") : "rgba(30,40,70,0.02)";
     fx.blackL.forEach((m) => { b.fillRect(keys[m].x, 0, keys[m].w, hitY); });
     geo.whites.forEach((m) => {
       const x = Math.round(keys[m].x);
       const isC = m % 12 === 0;
-      b.fillStyle = dark ? (isC ? "rgba(255,255,255,0.095)" : "rgba(255,255,255,0.018)") : (isC ? "rgba(30,40,70,0.12)" : "rgba(30,40,70,0.035)");
+      if (hasPhoto && dark && !isC) return; // keep photo clean & uncluttered (only whisper-quiet C octave dividers)
+      b.fillStyle = dark ? (isC ? "rgba(255,255,255,0.085)" : "rgba(255,255,255,0.018)") : (isC ? "rgba(30,40,70,0.11)" : "rgba(30,40,70,0.03)");
       b.fillRect(x, 0, 1, hitY);
     });
     if (dark) {
@@ -828,7 +876,7 @@
   function draw(c, g, geo, col, fx, now, reduce, dpr) {
     const { W, H, kbH, keys, kw } = geo, hitY = H - kbH, bpb = g.bpb, look = LOOK_BARS * bpb, ppb = hitY / look, beat = g.beat;
     const theme = songTheme(g);
-    const key = W + "x" + H + "|" + col.stage + "|" + dpr + "|" + kbH + "|" + geo.a + "-" + geo.b + "|" + theme;
+    const key = W + "x" + H + "|" + col.stage + "|" + dpr + "|" + kbH + "|" + geo.a + "-" + geo.b + "|" + theme + "|" + bgLoadVer;
     if (fx.key !== key) { prepare(fx, c, geo, col, dpr, theme); fx.key = key; }
     const G = fx.g, dark = col.dark, bh = geo.blackH;
     const dt = fx.lastNow ? Math.min(0.08, Math.max(0.001, (now - fx.lastNow) / 1000)) : 0.016;
@@ -1039,13 +1087,13 @@
       c.globalAlpha = 1; c.globalCompositeOperation = comp;
     }
 
-    // hit line (luminous saber strip, no slow per-frame shadowBlur)
+    // hit line (luminous TikTok/SeeMusic white-gold saber strip, zero slow shadowBlur)
     if (dark) {
       c.fillStyle = G.glow; c.fillRect(0, hitY - 42, W, 42);
-      const isXmas = theme === "christmas";
-      c.fillStyle = isXmas ? "rgba(255,214,140,0.28)" : "rgba(120,164,255,0.28)";
-      c.fillRect(0, hitY - 6, W, 6);
-      c.fillStyle = isXmas ? "#ffe4b5" : "#c8d8ff";
+      const isWarm = theme === "christmas" || theme === "spring";
+      c.fillStyle = isWarm ? "rgba(255,232,188,0.34)" : "rgba(175,204,255,0.34)";
+      c.fillRect(0, hitY - 5.5, W, 5.5);
+      c.fillStyle = isWarm ? "#fff5df" : "#eef4ff";
       c.fillRect(0, hitY - 2, W, 2);
     } else {
       c.fillStyle = theme === "christmas" ? "rgba(196,128,48,0.72)" : "rgba(39,98,224,0.72)";
