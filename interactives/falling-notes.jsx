@@ -421,22 +421,49 @@
   const RED = "#ef4444";
   const SPARKS = 192, SPARK_LIFE = 450, FLASH_MS = 450, MISS_MS = 380, TAP_MS = 240;
 
+  /* Detect visual backdrop theme from song tag / title (Christmas & Spring get dedicated scenic backdrops) */
+  function songTheme(g) {
+    const tag = String((g && g.meta && g.meta.tag) || "").toUpperCase();
+    const name = String((g && g.name) || "").toLowerCase();
+    if (/before spring|spring|blossom|sakura|daffodil/.test(name)) return "spring";
+    if (tag === "SEASONAL" || /christmas|jingle|silent night|deck the halls|carol|noel|santa|snowman|frosty|sleigh|rudolph|winter|holiday|wish you a merry|hark the herald|joy to the world|o come|away in a manger|good king|auld lang/.test(name)) return "christmas";
+    if (tag === "CLASSICAL" || tag === "BAROQUE" || tag === "ROMANTIC" || tag === "REPERTOIRE") return "classical";
+    if (tag === "FILM" || tag === "TV") return "cinematic";
+    if (tag === "POP") return "neon";
+    return "concert";
+  }
+
   function stageColors(stage) {
     const dark = stage === "dark";
     return {
       stage, dark,
-      top: dark ? "#05070f" : "#fbfaf7",
-      bot: dark ? "#131a36" : "#eeece4",
-      barLine: dark ? "rgba(255,255,255,0.09)" : "rgba(30,40,70,0.13)",
-      beatLine: dark ? "rgba(255,255,255,0.03)" : "rgba(30,40,70,0.05)",
-      pill: dark ? "rgba(255,255,255,0.09)" : "rgba(30,40,70,0.08)",
-      pillText: dark ? "rgba(205,214,240,0.8)" : "rgba(40,50,80,0.7)",
+      top: dark ? "#04060d" : "#faf9f5",
+      bot: dark ? "#0f1630" : "#eceae1",
+      barLine: dark ? "rgba(255,255,255,0.075)" : "rgba(30,40,70,0.11)",
+      beatLine: dark ? "rgba(255,255,255,0.022)" : "rgba(30,40,70,0.04)",
+      pill: dark ? "rgba(255,255,255,0.08)" : "rgba(30,40,70,0.07)",
+      pillText: dark ? "rgba(210,220,245,0.72)" : "rgba(40,50,80,0.68)",
     };
   }
 
   function createFx() {
+    const ambN = 40;
+    const ambX = new Float32Array(ambN), ambY = new Float32Array(ambN);
+    const ambVx = new Float32Array(ambN), ambVy = new Float32Array(ambN);
+    const ambR = new Float32Array(ambN), ambP = new Float32Array(ambN);
+    for (let i = 0; i < ambN; i++) {
+      ambX[i] = Math.random();
+      ambY[i] = Math.random();
+      ambVx[i] = (Math.random() - 0.5) * 0.014;
+      ambVy[i] = 0.018 + Math.random() * 0.036;
+      ambR[i] = 1.8 + Math.random() * 3.4;
+      ambP[i] = Math.random() * 6.2832;
+    }
     return {
-      key: "", bg: null, g: null, blackL: [],
+      key: "", theme: "concert", bg: null, g: null, blackL: [],
+      keyDep: new Float32Array(128),
+      dotR: null, dotL: null, flake: null, mote: null,
+      ambN, ambX, ambY, ambVx, ambVy, ambR, ambP,
       seen: new Float64Array(128), hand: new Uint8Array(128), missT: new Float64Array(128),
       lit: new Array(128).fill(null), litFade: new Uint8Array(128), wait: new Uint8Array(128),
       sx: new Float32Array(SPARKS), sy: new Float32Array(SPARKS), svx: new Float32Array(SPARKS), svy: new Float32Array(SPARKS),
@@ -459,82 +486,329 @@
     c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
   }
 
-  /* everything that only changes with size / theme is built once here */
-  function prepare(fx, c, geo, col, dpr) {
+  /* Pre-rendered soft radial sprite (eliminates expensive per-frame ctx.shadowBlur on Chromebooks) */
+  function makeGlowSprite(size, stops) {
+    const cv = document.createElement("canvas");
+    cv.width = size; cv.height = size;
+    const g = cv.getContext("2d");
+    const r = size / 2, rad = g.createRadialGradient(r, r, 0, r, r, r);
+    stops.forEach((s) => rad.addColorStop(s[0], s[1]));
+    g.fillStyle = rad; g.fillRect(0, 0, size, size);
+    return cv;
+  }
+
+  function hash01(i) { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+
+  /* Paint the scenic atmospheric backdrop once into fx.bg (0 ms per-frame cost) */
+  function paintBackdrop(b, W, hitY, dark, theme) {
+    const sky = b.createLinearGradient(0, 0, 0, hitY);
+    if (theme === "christmas") {
+      if (dark) {
+        sky.addColorStop(0, "#030916");
+        sky.addColorStop(0.48, "#0a1c2e");
+        sky.addColorStop(0.82, "#12242c");
+        sky.addColorStop(1, "#1e1a1b");
+      } else {
+        sky.addColorStop(0, "#e6f0fa");
+        sky.addColorStop(0.55, "#f2f5f9");
+        sky.addColorStop(1, "#f7f1e6");
+      }
+    } else if (theme === "classical") {
+      if (dark) {
+        sky.addColorStop(0, "#07060d");
+        sky.addColorStop(0.55, "#151224");
+        sky.addColorStop(1, "#221a20");
+      } else {
+        sky.addColorStop(0, "#faf6ee");
+        sky.addColorStop(1, "#efe7d8");
+      }
+    } else if (theme === "cinematic") {
+      if (dark) {
+        sky.addColorStop(0, "#030612");
+        sky.addColorStop(0.5, "#0d1533");
+        sky.addColorStop(1, "#181433");
+      } else {
+        sky.addColorStop(0, "#eef3fb");
+        sky.addColorStop(1, "#e8e6f4");
+      }
+    } else if (theme === "neon") {
+      if (dark) {
+        sky.addColorStop(0, "#050411");
+        sky.addColorStop(0.55, "#131032");
+        sky.addColorStop(1, "#1c1330");
+      } else {
+        sky.addColorStop(0, "#f5f3fc");
+        sky.addColorStop(1, "#edeaf6");
+      }
+    } else {
+      if (dark) {
+        sky.addColorStop(0, "#04060d");
+        sky.addColorStop(0.6, "#0b1228");
+        sky.addColorStop(1, "#131b36");
+      } else {
+        sky.addColorStop(0, "#faf9f5");
+        sky.addColorStop(1, "#eceae1");
+      }
+    }
+    b.fillStyle = sky;
+    b.fillRect(0, 0, W, hitY);
+
+    if (theme === "christmas") {
+      // Warm cozy golden hearth glow rising behind the keys
+      const hearth = b.createRadialGradient(W * 0.5, hitY, 0, W * 0.5, hitY, Math.max(W, hitY) * 0.72);
+      hearth.addColorStop(0, dark ? "rgba(255,190,92,0.17)" : "rgba(235,175,85,0.16)");
+      hearth.addColorStop(0.45, dark ? "rgba(200,72,62,0.065)" : "rgba(200,90,70,0.04)");
+      hearth.addColorStop(1, "rgba(0,0,0,0)");
+      b.fillStyle = hearth; b.fillRect(0, 0, W, hitY);
+
+      // Soft winter moonlight glow upper-right
+      const moon = b.createRadialGradient(W * 0.78, hitY * 0.2, 0, W * 0.78, hitY * 0.2, Math.max(W, hitY) * 0.45);
+      moon.addColorStop(0, dark ? "rgba(170,218,255,0.14)" : "rgba(255,255,255,0.68)");
+      moon.addColorStop(1, "rgba(170,218,255,0)");
+      b.fillStyle = moon; b.fillRect(0, 0, W, hitY);
+
+      if (dark) {
+        for (let i = 0; i < 44; i++) {
+          const sx = hash01(i + 10) * W, sy = hash01(i + 80) * hitY * 0.62;
+          const sr = 0.6 + hash01(i + 150) * 1.3;
+          b.fillStyle = "rgba(235,244,255," + (0.18 + hash01(i + 220) * 0.46).toFixed(2) + ")";
+          b.beginPath(); b.arc(sx, sy, sr, 0, 6.2832); b.fill();
+        }
+      }
+
+      const drawPine = (cx, baseY, treeH, treeW, fill) => {
+        b.fillStyle = fill;
+        b.beginPath();
+        b.moveTo(cx, baseY - treeH);
+        const tiers = 4;
+        for (let t = 0; t < tiers; t++) {
+          const f1 = (t + 1) / tiers;
+          const yBot = baseY - treeH * (1 - f1);
+          const halfW = treeW * (0.24 + 0.36 * f1);
+          b.lineTo(cx + halfW, yBot);
+          if (t < tiers - 1) b.lineTo(cx + halfW * 0.56, yBot - treeH * 0.045);
+        }
+        b.lineTo(cx + treeW * 0.6, baseY);
+        b.lineTo(cx - treeW * 0.6, baseY);
+        for (let t = tiers - 1; t >= 0; t--) {
+          const f1 = (t + 1) / tiers;
+          const yBot = baseY - treeH * (1 - f1);
+          const halfW = treeW * (0.24 + 0.36 * f1);
+          if (t < tiers - 1) b.lineTo(cx - halfW * 0.56, yBot - treeH * 0.045);
+          b.lineTo(cx - halfW, yBot);
+        }
+        b.closePath();
+        b.fill();
+      };
+
+      b.fillStyle = dark ? "rgba(12,28,42,0.55)" : "rgba(216,229,240,0.55)";
+      b.beginPath();
+      b.moveTo(0, hitY);
+      b.quadraticCurveTo(W * 0.25, hitY - hitY * 0.14, W * 0.52, hitY - hitY * 0.07);
+      b.quadraticCurveTo(W * 0.8, hitY - hitY * 0.16, W, hitY - hitY * 0.08);
+      b.lineTo(W, hitY); b.closePath(); b.fill();
+
+      const treeFillFar = dark ? "rgba(9,24,34,0.68)" : "rgba(155,182,196,0.34)";
+      const treeFillNear = dark ? "rgba(7,20,26,0.84)" : "rgba(124,158,166,0.32)";
+      const count = Math.max(7, Math.min(16, Math.round(W / 85)));
+      for (let i = 0; i < count; i++) {
+        const u = (i + 0.5) / count + (hash01(i + 300) - 0.5) * 0.06;
+        const edgeBoost = 1 + 0.55 * Math.abs(u - 0.5) * 2;
+        const th = hitY * (0.14 + hash01(i + 350) * 0.14) * edgeBoost;
+        const tw = th * (0.44 + hash01(i + 400) * 0.14);
+        drawPine(u * W, hitY + 4, th, tw, i % 2 ? treeFillNear : treeFillFar);
+      }
+
+      // Warm festive out-of-focus fairy-light bokeh orbs (gold, amber, ruby, emerald)
+      const bokehCols = dark
+        ? ["255,216,120", "255,172,78", "242,92,96", "88,216,162", "255,240,192"]
+        : ["235,176,68", "220,104,88", "84,172,132", "245,198,110"];
+      const bokehN = Math.max(20, Math.min(34, Math.round(W / 38)));
+      for (let i = 0; i < bokehN; i++) {
+        const bx = hash01(i + 500) * W;
+        const by = hitY * (0.08 + hash01(i + 560) * 0.84);
+        const br = Math.max(12, Math.min(54, Math.min(W, hitY) * (0.03 + hash01(i + 620) * 0.06)));
+        const col = bokehCols[i % bokehCols.length];
+        const alpha = dark ? (0.085 + hash01(i + 680) * 0.13) : (0.09 + hash01(i + 680) * 0.1);
+        const g = b.createRadialGradient(bx, by, br * 0.12, bx, by, br);
+        g.addColorStop(0, "rgba(" + col + "," + (alpha * 1.18).toFixed(3) + ")");
+        g.addColorStop(0.68, "rgba(" + col + "," + (alpha * 0.78).toFixed(3) + ")");
+        g.addColorStop(0.88, "rgba(" + col + "," + (alpha * 1.0).toFixed(3) + ")");
+        g.addColorStop(1, "rgba(" + col + ",0)");
+        b.fillStyle = g;
+        b.beginPath(); b.arc(bx, by, br, 0, 6.2832); b.fill();
+      }
+    } else if (theme === "spring") {
+      // Poetic moonlit lakeside spring meadow (inspired by "Before Spring Ends")
+      const spSky = b.createLinearGradient(0, 0, 0, hitY);
+      if (dark) {
+        spSky.addColorStop(0, "#0b0a0c");
+        spSky.addColorStop(0.42, "#191716");
+        spSky.addColorStop(0.62, "#141816");
+        spSky.addColorStop(1, "#0b110d");
+      } else {
+        spSky.addColorStop(0, "#f5f4ec");
+        spSky.addColorStop(0.55, "#eef2e8");
+        spSky.addColorStop(1, "#e6ebd9");
+      }
+      b.fillStyle = spSky; b.fillRect(0, 0, W, hitY);
+
+      // Calm reflective lake band across the middle with soft moon shimmer
+      const lakeY = hitY * 0.36, lakeH = hitY * 0.26;
+      const moonRef = b.createRadialGradient(W * 0.48, lakeY + lakeH * 0.45, 0, W * 0.48, lakeY + lakeH * 0.45, Math.max(W * 0.36, lakeH * 1.6));
+      moonRef.addColorStop(0, dark ? "rgba(255,244,214,0.22)" : "rgba(255,250,232,0.75)");
+      moonRef.addColorStop(0.5, dark ? "rgba(210,196,170,0.08)" : "rgba(220,226,210,0.35)");
+      moonRef.addColorStop(1, "rgba(0,0,0,0)");
+      b.fillStyle = moonRef; b.fillRect(0, lakeY, W, lakeH);
+
+      // Gentle horizontal water ripples catching the moonlight
+      for (let i = 0; i < 24; i++) {
+        const ry = lakeY + hash01(i + 900) * lakeH;
+        const rw = 16 + hash01(i + 940) * (W * 0.14);
+        const rx = W * 0.48 + (hash01(i + 980) - 0.5) * W * 0.55 - rw / 2;
+        b.fillStyle = dark ? "rgba(245,238,220," + (0.05 + hash01(i + 1020) * 0.11).toFixed(3) + ")" : "rgba(255,255,255,0.45)";
+        b.fillRect(rx, ry, rw, 1.5);
+      }
+
+      // Soft lakeside grass blades & muted golden daffodil blossoms along the lower half
+      const grassN = Math.max(24, Math.min(54, Math.round(W / 24)));
+      for (let i = 0; i < grassN; i++) {
+        const gx = hash01(i + 1100) * W;
+        const gh = hitY * (0.12 + hash01(i + 1150) * 0.24);
+        const lean = (hash01(i + 1200) - 0.5) * 26;
+        b.strokeStyle = dark ? "rgba(24,36,22,0.55)" : "rgba(116,138,104,0.24)";
+        b.lineWidth = 1.6;
+        b.beginPath(); b.moveTo(gx, hitY); b.quadraticCurveTo(gx + lean * 0.5, hitY - gh * 0.55, gx + lean, hitY - gh); b.stroke();
+      }
+      const flowerN = Math.max(8, Math.min(18, Math.round(W / 72)));
+      for (let i = 0; i < flowerN; i++) {
+        const fx = hash01(i + 1300) * W;
+        const fy = hitY * (0.64 + hash01(i + 1350) * 0.30);
+        const fr = Math.max(7, Math.min(20, Math.min(W, hitY) * (0.015 + hash01(i + 1400) * 0.018)));
+        const fg = b.createRadialGradient(fx, fy, 0, fx, fy, fr * 1.4);
+        fg.addColorStop(0, dark ? "rgba(235,194,76,0.24)" : "rgba(230,185,55,0.34)");
+        fg.addColorStop(0.5, dark ? "rgba(186,144,44,0.12)" : "rgba(215,176,72,0.16)");
+        fg.addColorStop(1, "rgba(0,0,0,0)");
+        b.fillStyle = fg;
+        b.beginPath(); b.arc(fx, fy, fr * 1.4, 0, 6.2832); b.fill();
+      }
+    } else {
+      const pal = theme === "classical"
+        ? (dark ? ["255,204,128", "230,164,96", "140,166,255"] : ["218,168,94", "178,136,82"])
+        : theme === "cinematic"
+        ? (dark ? ["102,196,255", "168,128,255", "88,232,208"] : ["96,152,226", "146,118,214"])
+        : theme === "neon"
+        ? (dark ? ["96,156,255", "244,108,186", "255,176,84"] : ["92,138,236", "218,104,168"])
+        : (dark ? ["91,140,255", "255,166,61", "134,186,255"] : ["86,128,218", "226,154,76"]);
+
+      if (theme === "cinematic" && dark) {
+        for (let i = 0; i < 34; i++) {
+          const sx = hash01(i + 14) * W, sy = hash01(i + 94) * hitY * 0.72;
+          const sr = 0.5 + hash01(i + 164) * 1.1;
+          b.fillStyle = "rgba(220,235,255," + (0.14 + hash01(i + 234) * 0.36).toFixed(2) + ")";
+          b.beginPath(); b.arc(sx, sy, sr, 0, 6.2832); b.fill();
+        }
+      }
+
+      const bokehN = Math.max(10, Math.min(20, Math.round(W / 70)));
+      for (let i = 0; i < bokehN; i++) {
+        const bx = hash01(i + 710) * W;
+        const by = hitY * (0.12 + hash01(i + 760) * 0.78);
+        const br = Math.max(16, Math.min(64, Math.min(W, hitY) * (0.04 + hash01(i + 810) * 0.075)));
+        const col = pal[i % pal.length];
+        const alpha = dark ? (0.032 + hash01(i + 860) * 0.048) : (0.045 + hash01(i + 860) * 0.045);
+        const g = b.createRadialGradient(bx, by, 0, bx, by, br);
+        g.addColorStop(0, "rgba(" + col + "," + alpha.toFixed(3) + ")");
+        g.addColorStop(0.75, "rgba(" + col + "," + (alpha * 0.5).toFixed(3) + ")");
+        g.addColorStop(1, "rgba(" + col + ",0)");
+        b.fillStyle = g;
+        b.beginPath(); b.arc(bx, by, br, 0, 6.2832); b.fill();
+      }
+    }
+  }
+
+  /* everything that only changes with size / theme / song is built once here */
+  function prepare(fx, c, geo, col, dpr, theme) {
     const { W, H, kbH, keys, kw } = geo, hitY = H - kbH, bh = geo.blackH, dark = col.dark;
+    fx.theme = theme;
     const bg = fx.bg || (fx.bg = document.createElement("canvas"));
     bg.width = Math.max(1, Math.round(W * dpr)); bg.height = Math.max(1, Math.round(hitY * dpr));
     const b = bg.getContext("2d");
     b.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const sky = b.createLinearGradient(0, 0, 0, hitY);
-    sky.addColorStop(0, col.top); sky.addColorStop(1, col.bot);
-    b.fillStyle = sky; b.fillRect(0, 0, W, hitY);
-    // every second octave is a touch lighter, so each C is easy to find
+
+    paintBackdrop(b, W, hitY, dark, theme);
+
     geo.whites.forEach((m) => {
       if (m % 12 !== 0 || (Math.floor(m / 12) % 2)) return;
-      b.fillStyle = dark ? "rgba(255,255,255,0.022)" : "rgba(30,40,70,0.022)";
+      b.fillStyle = dark ? "rgba(255,255,255,0.014)" : "rgba(30,40,70,0.016)";
       b.fillRect(keys[m].x, 0, Math.min(W - keys[m].x, kw * 7), hitY);
     });
     fx.blackL = [];
     for (let m = geo.a; m <= geo.b; m++) if (keys[m] && keys[m].black) fx.blackL.push(m);
-    // black-key lanes a touch darker
-    b.fillStyle = dark ? "rgba(0,0,0,0.24)" : "rgba(30,40,70,0.03)";
+    b.fillStyle = dark ? "rgba(0,0,0,0.16)" : "rgba(30,40,70,0.022)";
     fx.blackL.forEach((m) => { b.fillRect(keys[m].x, 0, keys[m].w, hitY); });
-    // lane lines, brighter at each C
     geo.whites.forEach((m) => {
       const x = Math.round(keys[m].x);
       const isC = m % 12 === 0;
-      b.fillStyle = dark ? (isC ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.028)") : (isC ? "rgba(30,40,70,0.15)" : "rgba(30,40,70,0.05)");
+      b.fillStyle = dark ? (isC ? "rgba(255,255,255,0.095)" : "rgba(255,255,255,0.018)") : (isC ? "rgba(30,40,70,0.12)" : "rgba(30,40,70,0.035)");
       b.fillRect(x, 0, 1, hitY);
     });
-    // soft light rising from the keyboard, and a darker top edge
     if (dark) {
-      const riseH = Math.min(260, hitY * 0.55), rise = b.createLinearGradient(0, hitY - riseH, 0, hitY);
-      rise.addColorStop(0, "rgba(91,140,255,0)"); rise.addColorStop(1, "rgba(91,140,255,0.13)");
+      const riseH = Math.min(240, hitY * 0.5), rise = b.createLinearGradient(0, hitY - riseH, 0, hitY);
+      const riseCol = theme === "christmas" ? "255,198,112" : "91,140,255";
+      rise.addColorStop(0, "rgba(" + riseCol + ",0)"); rise.addColorStop(1, "rgba(" + riseCol + ",0.11)");
       b.fillStyle = rise; b.fillRect(0, hitY - riseH, W, riseH);
-      const topH = Math.min(120, hitY * 0.3), top = b.createLinearGradient(0, 0, 0, topH);
-      top.addColorStop(0, "rgba(0,0,0,0.5)"); top.addColorStop(1, "rgba(0,0,0,0)");
+      const topH = Math.min(110, hitY * 0.28), top = b.createLinearGradient(0, 0, 0, topH);
+      top.addColorStop(0, "rgba(0,0,0,0.52)"); top.addColorStop(1, "rgba(0,0,0,0)");
       b.fillStyle = top; b.fillRect(0, 0, W, topH);
     }
-    // two faint pools of hand colour low on the stage (left hand side orange, right hand side blue) and soft dark sides
     const pool = (cx, rgb, a) => {
-      const rad = Math.max(W, hitY) * 0.62, q = b.createRadialGradient(cx, hitY, 0, cx, hitY, rad);
+      const rad = Math.max(W, hitY) * 0.58, q = b.createRadialGradient(cx, hitY, 0, cx, hitY, rad);
       q.addColorStop(0, "rgba(" + rgb + "," + a + ")"); q.addColorStop(1, "rgba(" + rgb + ",0)");
       b.fillStyle = q; b.fillRect(0, 0, W, hitY);
     };
-    pool(W * 0.22, HANDS.L.beam, dark ? 0.07 : 0.05);
-    pool(W * 0.78, HANDS.R.beam, dark ? 0.08 : 0.05);
-    const sideW = Math.min(W * 0.18, 220);
+    pool(W * 0.22, HANDS.L.beam, dark ? 0.055 : 0.035);
+    pool(W * 0.78, HANDS.R.beam, dark ? 0.065 : 0.035);
+    const sideW = Math.min(W * 0.16, 200);
     [[0, sideW, 0, 1], [W, W - sideW, 0, 1]].forEach(([x0, x1]) => {
       const q = b.createLinearGradient(x0, 0, x1, 0);
-      q.addColorStop(0, dark ? "rgba(0,0,0,0.35)" : "rgba(30,40,70,0.04)"); q.addColorStop(1, "rgba(0,0,0,0)");
+      q.addColorStop(0, dark ? "rgba(0,0,0,0.36)" : "rgba(30,40,70,0.035)"); q.addColorStop(1, "rgba(0,0,0,0)");
       b.fillStyle = q; b.fillRect(Math.min(x0, x1), 0, sideW, hitY);
     });
-    // notes fade in at the top of the stage instead of popping in at the edge
-    const fadeH = Math.min(110, hitY * 0.16), fade = c.createLinearGradient(0, 0, 0, fadeH);
-    fade.addColorStop(0, dark ? "rgba(2,3,8,1)" : "rgba(251,250,247,1)"); fade.addColorStop(1, dark ? "rgba(2,3,8,0)" : "rgba(251,250,247,0)");
+    const fadeH = Math.min(100, hitY * 0.15), fade = c.createLinearGradient(0, 0, 0, fadeH);
+    const fadeRgb = theme === "christmas" ? (dark ? "3,9,22" : "230,240,250") : (dark ? "4,6,13" : "250,249,245");
+    fade.addColorStop(0, "rgba(" + fadeRgb + ",1)"); fade.addColorStop(1, "rgba(" + fadeRgb + ",0)");
     fx.fade = fade; fx.fadeH = fadeH;
-    // bloom canvases: the notes and beams are drawn small, then stretched back over the stage, which blurs them for free
+
+    if (!fx.dotR) {
+      fx.dotR = makeGlowSprite(48, [[0, "rgba(180,212,255,0.95)"], [0.32, "rgba(91,140,255,0.55)"], [1, "rgba(91,140,255,0)"]]);
+      fx.dotL = makeGlowSprite(48, [[0, "rgba(255,232,185,0.95)"], [0.32, "rgba(255,166,61,0.55)"], [1, "rgba(255,166,61,0)"]]);
+      fx.flake = makeGlowSprite(24, [[0, "rgba(255,255,255,0.95)"], [0.45, "rgba(225,242,255,0.48)"], [1, "rgba(225,242,255,0)"]]);
+      fx.mote = makeGlowSprite(24, [[0, "rgba(255,240,200,0.8)"], [0.5, "rgba(255,220,160,0.25)"], [1, "rgba(255,220,160,0)"]]);
+    }
+
     const mk = (s) => { const q = document.createElement("canvas"); q.width = Math.max(1, Math.ceil(W / s)); q.height = Math.max(1, Math.ceil(hitY / s)); return q; };
     fx.glowA = mk(4); fx.glowB = mk(12);
     const g = {};
     const ng = (stops) => { const q = c.createLinearGradient(0, 0, 0, 100); stops.forEach((s) => q.addColorStop(s[0], s[1])); return q; };
     g.R = ng([[0, HANDS.R.top], [1, HANDS.R.bot]]);
     g.L = ng([[0, HANDS.L.top], [1, HANDS.L.bot]]);
-    g.Rb = ng([[0, HANDS.R.topB], [1, HANDS.R.botB]]);   // notes on black keys are a shade deeper
+    g.Rb = ng([[0, HANDS.R.topB], [1, HANDS.R.botB]]);
     g.Lb = ng([[0, HANDS.L.topB], [1, HANDS.L.botB]]);
     g.miss = ng([[0, "#9aa1b8"], [1, "#6c7390"]]);
     const kg = (y0, y1, stops) => { const q = c.createLinearGradient(0, y0, 0, y1); stops.forEach((s) => q.addColorStop(s[0], s[1])); return q; };
-    g.white = kg(hitY, hitY + kbH, [[0, "#f3f3f7"], [0.08, "#ffffff"], [0.8, "#f4f4f8"], [1, "#dcdce6"]]);
-    g.litR = kg(hitY, hitY + kbH, [[0, "#8fb1ff"], [1, HANDS.R.deep]]);
-    g.litL = kg(hitY, hitY + kbH, [[0, "#ffd595"], [1, HANDS.L.deep]]);
-    g.black = kg(hitY, hitY + bh, [[0, "#2c2c36"], [0.8, "#17171d"], [1, "#07070a"]]);
-    g.blackTop = kg(hitY, hitY + bh, [[0, "#565664"], [0.12, "#3a3a46"], [1, "#24242c"]]);
-    g.top = kg(hitY, hitY + 16, [[0, "rgba(0,0,0,0.42)"], [1, "rgba(0,0,0,0)"]]);
-    g.lip = kg(hitY + kbH - 10, hitY + kbH, [[0, "rgba(20,24,50,0)"], [1, "rgba(20,24,50,0.2)"]]);
-    g.glow = kg(hitY - 40, hitY, [[0, "rgba(91,140,255,0)"], [1, "rgba(91,140,255,0.22)"]]);
+    g.white = kg(hitY, hitY + kbH, [[0, "#ededf3"], [0.06, "#ffffff"], [0.78, "#f5f5f9"], [0.94, "#e6e6ef"], [1, "#d2d2de"]]);
+    g.whiteDep = kg(hitY, hitY + kbH, [[0, "#d4d6e2"], [0.15, "#eceef6"], [0.85, "#e2e4ef"], [1, "#caccd9"]]);
+    g.litR = kg(hitY, hitY + kbH, [[0, "#9cbcff"], [0.5, "#4c7ef0"], [1, HANDS.R.deep]]);
+    g.litL = kg(hitY, hitY + kbH, [[0, "#ffe0a8"], [0.5, "#f59c36"], [1, HANDS.L.deep]]);
+    g.black = kg(hitY, hitY + bh, [[0, "#2f303b"], [0.78, "#16171e"], [1, "#060609"]]);
+    g.blackTop = kg(hitY, hitY + bh, [[0, "#5e5f6e"], [0.12, "#3a3b48"], [1, "#22232c"]]);
+    g.top = kg(hitY, hitY + 18, [[0, "rgba(0,0,0,0.48)"], [1, "rgba(0,0,0,0)"]]);
+    g.lip = kg(hitY + kbH - 11, hitY + kbH, [[0, "rgba(18,22,46,0)"], [1, "rgba(18,22,46,0.22)"]]);
+    const hitGlowRgb = theme === "christmas" ? "255,212,138" : "91,140,255";
+    g.glow = kg(hitY - 42, hitY, [[0, "rgba(" + hitGlowRgb + ",0)"], [1, "rgba(" + hitGlowRgb + ",0.24)"]]);
     [["beamR", HANDS.R], ["beamL", HANDS.L]].forEach(([k, h]) => {
-      g[k] = kg(hitY - 150, hitY, [[0, "rgba(" + h.beam + ",0)"], [1, "rgba(" + h.beam + ",0.6)"]]);
+      g[k] = kg(hitY - 155, hitY, [[0, "rgba(" + h.beam + ",0)"], [1, "rgba(" + h.beam + ",0.62)"]]);
     });
     fx.g = g;
   }
@@ -552,13 +826,40 @@
 
   function draw(c, g, geo, col, fx, now, reduce, dpr) {
     const { W, H, kbH, keys, kw } = geo, hitY = H - kbH, bpb = g.bpb, look = LOOK_BARS * bpb, ppb = hitY / look, beat = g.beat;
-    const key = W + "x" + H + "|" + col.stage + "|" + dpr + "|" + kbH + "|" + geo.a + "-" + geo.b;
-    if (fx.key !== key) { prepare(fx, c, geo, col, dpr); fx.key = key; }
+    const theme = songTheme(g);
+    const key = W + "x" + H + "|" + col.stage + "|" + dpr + "|" + kbH + "|" + geo.a + "-" + geo.b + "|" + theme;
+    if (fx.key !== key) { prepare(fx, c, geo, col, dpr, theme); fx.key = key; }
     const G = fx.g, dark = col.dark, bh = geo.blackH;
+    const dt = fx.lastNow ? Math.min(0.08, Math.max(0.001, (now - fx.lastNow) / 1000)) : 0.016;
     fx.lastNow = now;
 
     c.clearRect(0, 0, W, H);
     c.drawImage(fx.bg, 0, 0, fx.bg.width, fx.bg.height, 0, 0, W, hitY);
+
+    // Subtle animated atmosphere: gently falling snowflakes for Christmas, soft drifting light motes for other songs
+    if (!reduce && fx.flake) {
+      const isXmas = theme === "christmas";
+      const sp = isXmas ? fx.flake : fx.mote;
+      const n = isXmas ? fx.ambN : 18;
+      const t = now * 0.001;
+      const prevComp = c.globalCompositeOperation;
+      if (dark) c.globalCompositeOperation = "lighter";
+      for (let i = 0; i < n; i++) {
+        fx.ambY[i] += (isXmas ? fx.ambVy[i] : -fx.ambVy[i] * 0.45) * dt;
+        fx.ambX[i] += (fx.ambVx[i] + Math.sin(t * 0.8 + fx.ambP[i]) * (isXmas ? 0.009 : 0.004)) * dt;
+        if (fx.ambY[i] > 1.03) { fx.ambY[i] = -0.03; fx.ambX[i] = Math.random(); }
+        else if (fx.ambY[i] < -0.03) { fx.ambY[i] = 1.03; fx.ambX[i] = Math.random(); }
+        if (fx.ambX[i] < -0.03) fx.ambX[i] = 1.03;
+        else if (fx.ambX[i] > 1.03) fx.ambX[i] = -0.03;
+        const px = fx.ambX[i] * W, py = fx.ambY[i] * hitY;
+        const r = fx.ambR[i] * (isXmas ? 1.55 : 1.35);
+        const twinkle = 0.55 + 0.45 * Math.sin(t * 1.6 + fx.ambP[i]);
+        c.globalAlpha = (isXmas ? (dark ? 0.52 : 0.62) : (dark ? 0.24 : 0.2)) * twinkle;
+        c.drawImage(sp, px - r, py - r, r * 2, r * 2);
+      }
+      c.globalAlpha = 1;
+      c.globalCompositeOperation = prevComp;
+    }
 
     // beat + bar lines, bar-number pills
     const beat0 = Math.max(0, Math.floor(beat));
@@ -628,19 +929,20 @@
       const r = Math.min(7, w / 2.6, h / 2);
       const missed = n.status === "miss", hit = n.status === "hit" || n.status === "skip";
       c.globalAlpha = !scored ? 0.3 : missed ? 0.5 : hit ? 0.45 : 1;
-      // glow strengthens as the note nears the hit line (dark) / soft drop shadow (light)
       if (scored && !missed && !hit) {
         if (dark) {
-          // every note glows a little; the glow builds as it nears the hit line (drawn later in one bloom pass)
           const dist = hitY - yb, prox = playing ? 1 : dist <= 0 ? 1 : Math.max(0, 1 - dist / (ppb * bpb));
           pushGlow(x, y0, w, h, hnd.flat, 0.28 + 0.72 * prox);
-        } else { c.shadowColor = "rgba(25,35,70,0.28)"; c.shadowBlur = 6; c.shadowOffsetY = 2; }
-      } else if (!dark && scored) { c.shadowColor = "rgba(25,35,70,0.18)"; c.shadowBlur = 4; c.shadowOffsetY = 1.5; }
+        } else {
+          // Fast crisp drop-shadow without slow per-frame ctx.shadowBlur
+          c.fillStyle = "rgba(25,35,70,0.14)";
+          rr(c, x + 0.5, y0 + 2, w, h, r); c.fill();
+        }
+      }
       rr(c, x, y0, w, h, r);
       c.save(); c.translate(0, y0); c.scale(1, h / 100);
       c.fillStyle = missed ? G.miss : n.hand === "R" ? (k.black ? G.Rb : G.R) : (k.black ? G.Lb : G.L); c.fill();
       c.restore();
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
       // glass edge + a soft shine down the left side
       rr(c, x + 0.5, y0 + 0.5, w - 1, h - 1, Math.max(0, r - 0.5));
       c.strokeStyle = "rgba(255,255,255,0.36)"; c.lineWidth = 1; c.stroke();
@@ -736,45 +1038,65 @@
       c.globalAlpha = 1; c.globalCompositeOperation = comp;
     }
 
-    // hit line
+    // hit line (luminous saber strip, no slow per-frame shadowBlur)
     if (dark) {
-      c.fillStyle = G.glow; c.fillRect(0, hitY - 40, W, 40);
-      c.shadowColor = "rgba(120,160,255,0.95)"; c.shadowBlur = 16;
-      c.fillStyle = "#b9ccff"; c.fillRect(0, hitY - 2.5, W, 2.5);
-      c.shadowBlur = 0;
+      c.fillStyle = G.glow; c.fillRect(0, hitY - 42, W, 42);
+      const isXmas = theme === "christmas";
+      c.fillStyle = isXmas ? "rgba(255,214,140,0.28)" : "rgba(120,164,255,0.28)";
+      c.fillRect(0, hitY - 6, W, 6);
+      c.fillStyle = isXmas ? "#ffe4b5" : "#c8d8ff";
+      c.fillRect(0, hitY - 2, W, 2);
     } else {
-      c.fillStyle = "rgba(39,98,224,0.75)"; c.fillRect(0, hitY - 2.5, W, 2.5);
+      c.fillStyle = theme === "christmas" ? "rgba(196,128,48,0.72)" : "rgba(39,98,224,0.72)";
+      c.fillRect(0, hitY - 2, W, 2);
     }
 
-    // wait mode: expected notes pulse at the hit line
+    // wait mode: expected notes pulse at the hit line using pre-rendered glow sprite
     const pulse = reduce ? 0.8 : 0.55 + 0.45 * Math.sin(now / 220);
     for (let m = geo.a; m <= geo.b; m++) {
       const wv = fx.wait[m]; if (!wv) continue;
       const k = keys[m], hnd = wv === 1 ? HANDS.R : HANDS.L;
-      c.shadowColor = hnd.glow; c.shadowBlur = dark ? 18 : 8; c.globalAlpha = 0.35 + 0.6 * pulse;
-      c.fillStyle = hnd.flat; rr(c, k.x + 1.5, hitY - 10, k.w - 3, 7, 3.5); c.fill();
-      c.shadowBlur = 0; c.globalAlpha = 1;
+      const sp = wv === 1 ? fx.dotR : fx.dotL;
+      if (dark && sp) {
+        c.save(); c.globalCompositeOperation = "lighter"; c.globalAlpha = 0.4 + 0.45 * pulse;
+        const gw = Math.max(28, k.w * 2.2), gh = 28;
+        c.drawImage(sp, k.x + k.w / 2 - gw / 2, hitY - gh * 0.65, gw, gh);
+        c.restore();
+      }
+      c.globalAlpha = 0.45 + 0.55 * pulse;
+      c.fillStyle = hnd.flat; rr(c, k.x + 1.5, hitY - 9, k.w - 3, 6.5, 3.25); c.fill();
+      c.globalAlpha = 1;
     }
 
-    // ---- keyboard: slab, white keys, felt strip, names, black keys ----
-    c.fillStyle = "#0b0c12"; c.fillRect(0, hitY, W, kbH);
+    // ---- keyboard: slab, white keys with smooth 3D depression, felt strip, names, black keys ----
+    c.fillStyle = "#090a10"; c.fillRect(0, hitY, W, kbH);
     const wl = geo.whites, gap = kw >= 14 ? 1.2 : 0.6, wr = Math.min(5, kw * 0.16);
+    const depIn = 1 - Math.exp(-dt * 34), depOut = 1 - Math.exp(-dt * 16);
     for (let i = 0; i < wl.length; i++) {
       const m = wl[i], k = keys[m], L = fx.lit[m], fa = g.flash[m] ? Math.max(0, 1 - (now - g.flash[m]) / FLASH_MS) : 0;
       const ma = fx.missT[m] ? Math.max(0, 1 - (now - fx.missT[m]) / MISS_MS) : 0;
       const tp = g.tap[m] ? Math.max(0, 1 - (now - g.tap[m]) / TAP_MS) : 0;
-      const press = (L && !fx.litFade[m]) || fa > 0.5 || tp > 0.35 ? 3 : 0;
+      const down = ((L && !fx.litFade[m]) || fa > 0.45 || tp > 0.3) ? 1 : 0;
+      fx.keyDep[m] += (down - fx.keyDep[m]) * (down ? depIn : depOut);
+      const dep = fx.keyDep[m];
+      const press = dep * 4.5;
       rrBottom(c, k.x + gap / 2, hitY + press, k.w - gap, kbH - press - 1.5, wr);
-      c.fillStyle = G.white; c.fill();
+      c.fillStyle = dep > 0.35 ? G.whiteDep : G.white; c.fill();
+      if (dep > 0.08) {
+        // Subtle 3D side-recess shadow when key sinks down
+        c.fillStyle = "rgba(10,14,28," + (dep * 0.18).toFixed(3) + ")";
+        c.fillRect(k.x + gap / 2, hitY + press, 2, kbH - press - 3);
+        c.fillRect(k.x + k.w - gap / 2 - 2, hitY + press, 2, kbH - press - 3);
+      }
       if (tp > 0) { c.globalAlpha = 0.2 * tp; c.fillStyle = "#1e2846"; c.fill(); }
-      if (L) { c.globalAlpha = fx.litFade[m] ? 0.28 : 0.9; c.fillStyle = L === HANDS.R ? G.litR : G.litL; c.fill(); }
-      if (fa > 0) { c.globalAlpha = fa * 0.9; c.fillStyle = fx.hand[m] ? G.litL : G.litR; c.fill(); }
+      if (L) { c.globalAlpha = fx.litFade[m] ? 0.26 : 0.88; c.fillStyle = L === HANDS.R ? G.litR : G.litL; c.fill(); }
+      if (fa > 0) { c.globalAlpha = fa * 0.88; c.fillStyle = fx.hand[m] ? G.litL : G.litR; c.fill(); }
       if (ma > 0) { c.globalAlpha = ma * 0.85; c.fillStyle = RED; c.fill(); }
       if (fx.wait[m]) { c.globalAlpha = 0.2 + 0.32 * pulse; c.fillStyle = fx.wait[m] === 1 ? HANDS.R.flat : HANDS.L.flat; c.fill(); }
       c.globalAlpha = 1;
     }
-    c.fillStyle = G.lip; c.fillRect(0, hitY + kbH - 10, W, 10);
-    c.fillStyle = G.top; c.fillRect(0, hitY, W, 16);
+    c.fillStyle = G.lip; c.fillRect(0, hitY + kbH - 11, W, 11);
+    c.fillStyle = G.top; c.fillRect(0, hitY, W, 18);
     // key names (C keys always, the rest when "Note names" is on and keys are wide enough) + middle-C dot
     c.textAlign = "center"; c.textBaseline = "alphabetic";
     const allNames = labelsOn && kw >= 22, fsz = kw >= 30 ? 11 : 10, ly = hitY + kbH - Math.max(8, kbH * 0.07);
@@ -784,22 +1106,25 @@
       const k = keys[m]; if (k.w < 13) continue;
       const on = fx.lit[m] && !fx.litFade[m];
       c.fillStyle = on ? "rgba(255,255,255,0.96)" : isC ? "#7c7c8e" : "#b0b0bf"; c.font = (isC ? "700 " : "600 ") + fsz + "px " + FONT;
-      c.fillText(isC ? "C" + (Math.floor(m / 12) - 1) : FC.midiToLetter(m), k.x + k.w / 2, ly);
-      if (m === 60) { c.fillStyle = on ? "#fff" : "#2762e0"; c.beginPath(); c.arc(k.x + k.w / 2, ly - fsz - 6, 3, 0, 6.2832); c.fill(); }
+      c.fillText(isC ? "C" + (Math.floor(m / 12) - 1) : FC.midiToLetter(m), k.x + k.w / 2, ly + fx.keyDep[m] * 2);
+      if (m === 60) { c.fillStyle = on ? "#fff" : "#2762e0"; c.beginPath(); c.arc(k.x + k.w / 2, ly - fsz - 6 + fx.keyDep[m] * 2, 3, 0, 6.2832); c.fill(); }
     }
     c.textAlign = "left";
-    // black keys: shadow, body, lighter top face that leaves a front edge
+    // black keys: smooth 3D depression, glossy ebony top bevel, front face compression
     const bl = fx.blackL;
     for (let i = 0; i < bl.length; i++) {
       const m = bl[i], k = keys[m], L = fx.lit[m], fa = g.flash[m] ? Math.max(0, 1 - (now - g.flash[m]) / FLASH_MS) : 0;
       const ma = fx.missT[m] ? Math.max(0, 1 - (now - fx.missT[m]) / MISS_MS) : 0;
       const tp = g.tap[m] ? Math.max(0, 1 - (now - g.tap[m]) / TAP_MS) : 0;
-      const press = (L && !fx.litFade[m]) || fa > 0.5 || tp > 0.35 ? 2 : 0;
-      c.fillStyle = "rgba(0,0,0,0.32)"; rrBottom(c, k.x + 1, hitY, k.w + 2.5, bh + 4 - press, 3.5); c.fill();
+      const down = ((L && !fx.litFade[m]) || fa > 0.45 || tp > 0.3) ? 1 : 0;
+      fx.keyDep[m] += (down - fx.keyDep[m]) * (down ? depIn : depOut);
+      const dep = fx.keyDep[m];
+      const press = dep * 3.0;
+      c.fillStyle = "rgba(0,0,0,0.34)"; rrBottom(c, k.x + 1, hitY, k.w + 2.5, bh + 4 - press * 0.85, 3.5); c.fill();
       rrBottom(c, k.x, hitY + press, k.w, bh - press, 3.5);
       c.fillStyle = G.black; c.fill();
       const lit = L || fa > 0 || ma > 0 || fx.wait[m];
-      const ins = Math.max(1, k.w * 0.13), front = Math.max(4, bh * 0.09);
+      const ins = Math.max(1, k.w * 0.13), front = Math.max(3, bh * (0.095 - dep * 0.035));
       if (!lit && k.w >= 9) { rrBottom(c, k.x + ins, hitY + press, k.w - ins * 2, bh - press - front, 2.5); c.fillStyle = G.blackTop; c.fill(); rrBottom(c, k.x, hitY + press, k.w, bh - press, 3.5); }
       if (tp > 0) { c.globalAlpha = 0.3 * tp; c.fillStyle = "#fff"; c.fill(); }
       if (L) { c.globalAlpha = fx.litFade[m] ? 0.35 : 0.92; c.fillStyle = L === HANDS.R ? G.litR : G.litL; c.fill(); }
@@ -807,11 +1132,11 @@
       if (ma > 0) { c.globalAlpha = ma * 0.9; c.fillStyle = RED; c.fill(); }
       if (fx.wait[m]) { c.globalAlpha = 0.25 + 0.4 * pulse; c.fillStyle = fx.wait[m] === 1 ? HANDS.R.flat : HANDS.L.flat; c.fill(); }
       c.globalAlpha = 1;
-      c.fillStyle = "rgba(255,255,255,0.2)"; c.fillRect(k.x + ins + 0.5, hitY + press + 3, Math.max(1, k.w * 0.12), (bh - press - front) * 0.8);
+      c.fillStyle = "rgba(255,255,255,0.22)"; c.fillRect(k.x + ins + 0.5, hitY + press + 3, Math.max(1, k.w * 0.12), (bh - press - front) * 0.8);
     }
-    // red felt strip where the keys meet the stage
-    c.fillStyle = "#7d1626"; c.fillRect(0, hitY, W, 3);
-    c.fillStyle = "rgba(255,255,255,0.14)"; c.fillRect(0, hitY, W, 1);
+    // deep red velvet felt strip where the keys meet the fallboard
+    c.fillStyle = "#6e1020"; c.fillRect(0, hitY, W, 3.5);
+    c.fillStyle = "rgba(255,255,255,0.16)"; c.fillRect(0, hitY, W, 1);
 
     // sparkles
     if (!reduce) {
@@ -849,8 +1174,8 @@
     ["#85593d", "#6b432b", "#36200f"],
   ];
   const FINGER_ORDER = { R: [1, 2, 3, 4, 5], L: [5, 4, 3, 2, 1] };  // finger numbers, left to right along the keys
-  /* room under the keyboard for the palms */
-  const handShelf = (h) => Math.round(Math.max(44, Math.min(150, h * 0.19)));
+  /* room under the keyboard for the piano keybed and wrists */
+  const handShelf = (h) => Math.round(Math.max(48, Math.min(144, h * 0.18)));
 
   function firstFrom(notes, b) { // index of the first note that starts at or after beat b
     let lo = 0, hi = notes.length;
@@ -881,77 +1206,171 @@
     return { xs, press };
   }
 
-  /* move both hands and their fingers on by dt seconds */
+  /* move both hands and their fingers on by dt seconds (critically damped spring glides + sensible fingering) */
   function stepHands(g, geo, dt) {
-    const st = g.handSt || (g.handSt = {}), kw = geo.kw, keys = geo.keys, ease = (rate) => 1 - Math.exp(-dt * rate);
+    const st = g.handSt || (g.handSt = {}), kw = geo.kw, keys = geo.keys;
+    const stepDt = Math.min(0.05, Math.max(0.001, dt));
+    const ease = (rate) => 1 - Math.exp(-stepDt * rate);
+    // Critically damped spring step: smooth ease-in/ease-out, zero overshoot, zero jitter
+    const spring = (val, vel, target, omega) => {
+      const f = 1 + 2 * stepDt * omega;
+      const oo = omega * omega, hoo = stepDt * oo, hhoo = stepDt * hoo;
+      const detInv = 1 / (f + hhoo);
+      const nVal = (f * val + stepDt * vel + hhoo * target) * detInv;
+      const nVel = (vel + hoo * (target - val)) * detInv;
+      return [nVal, nVel];
+    };
+
+    const plans = { L: handPlan(g, geo, "L"), R: handPlan(g, geo, "R") };
     ["L", "R"].forEach((hd) => {
-      const s = st[hd] || (st[hd] = { x0: 0, sp: kw, tx: 0, tsp: kw, drop: 1, on: false, f: [0, 1, 2, 3, 4].map(() => ({ dx: 0, pr: 0, bl: 0, m: null })) });
-      if (s.kw !== kw) { s.kw = kw; s.on = false; s.drop = 1; } // new size: start again
-      const p = handPlan(g, geo, hd);
+      const s = st[hd] || (st[hd] = {
+        x0: 0, vx: 0, sp: kw, vsp: 0, tx: 0, tsp: kw, drop: 1, on: false,
+        f: [0, 1, 2, 3, 4].map(() => ({ dx: 0, pr: 0, bl: 0, m: null, held: null })),
+      });
+      if (s.kw !== kw) { s.kw = kw; s.on = false; s.drop = 1; s.vx = 0; s.vsp = 0; }
+      const p = plans[hd];
       if (p.xs.length) {
         const lo = Math.min.apply(null, p.xs), hi = Math.max.apply(null, p.xs);
-        const tsp = Math.max(kw, Math.min(kw * 1.6, (hi - lo) / 4)), slack = kw * 0.3;
+        const tsp = Math.max(kw * 0.96, Math.min(kw * 1.55, (hi - lo) / 4)), slack = kw * 0.35;
         const fresh = !s.on || s.drop > 0.85;
         let tx = fresh ? (lo + hi) / 2 - 2 * tsp : s.tx;
-        // move only as far as needed, as a pianist would
         if (lo < tx - slack) tx = lo;
         if (hi > tx + 4 * tsp + slack) tx = hi - 4 * tsp;
         tx = Math.max(kw * 0.5, Math.min(geo.W - kw * 0.5 - 4 * tsp, tx));
         s.tx = tx; s.tsp = tsp;
-        if (fresh) { s.x0 = tx; s.sp = tsp; }
+        if (fresh) { s.x0 = tx; s.sp = tsp; s.vx = 0; s.vsp = 0; }
         s.on = true;
       }
+    });
+
+    // Gentle separation guard when both hands are active so 3D thumbs don't clip into each other
+    if (st.L && st.R && st.L.on && st.R.on && plans.L.xs.length && plans.R.xs.length) {
+      const lHi = Math.max.apply(null, plans.L.xs), rLo = Math.min.apply(null, plans.R.xs);
+      const minGap = kw * 0.85;
+      if (rLo - lHi >= minGap) {
+        const overlap = (st.L.tx + 4 * st.L.tsp + minGap * 0.5) - st.R.tx;
+        if (overlap > 0) {
+          st.L.tx = Math.max(kw * 0.5, st.L.tx - overlap * 0.5);
+          st.R.tx = Math.min(geo.W - kw * 0.5 - 4 * st.R.tsp, st.R.tx + overlap * 0.5);
+        }
+      }
+    }
+
+    ["L", "R"].forEach((hd) => {
+      const s = st[hd], p = plans[hd];
       const idle = !p.xs.length;
-      s.drop += ((idle ? 1 : 0) - s.drop) * ease(idle ? 2.5 : 9);
-      s.x0 += (s.tx - s.x0) * ease(14); s.sp += (s.tsp - s.sp) * ease(10);
-      // one finger for each held key: the finger over it, or the nearest free one
+      s.drop += ((idle ? 1 : 0) - s.drop) * ease(idle ? 2.4 : 8.5);
+      const [nx, nvx] = spring(s.x0, s.vx || 0, s.tx, 11.5);
+      const [nsp, nvsp] = spring(s.sp, s.vsp || 0, s.tsp, 9.0);
+      s.x0 = nx; s.vx = nvx; s.sp = nsp; s.vsp = nvsp;
+
+      // Sticky + sensible fingering: keep already-held notes on the same finger, avoid thumb on black keys when possible
       const taken = [null, null, null, null, null];
-      p.press.sort((a, b) => a - b).forEach((m) => {
-        let i = Math.max(0, Math.min(4, Math.round((keys[m].x + keys[m].w / 2 - s.tx) / s.tsp)));
+      const thumbIdx = hd === "R" ? 0 : 4;
+      const pressList = p.press.slice().sort((a, b) => a - b);
+      const remaining = [];
+      // Pass 1: preserve finger assignment for notes already being held
+      pressList.forEach((m) => {
+        const prevIdx = s.f.findIndex((f) => f.held === m);
+        if (prevIdx >= 0 && taken[prevIdx] == null) {
+          const kx = keys[m].x + keys[m].w / 2;
+          if (Math.abs(kx - (s.tx + prevIdx * s.tsp)) < kw * 2.1) {
+            taken[prevIdx] = m;
+            return;
+          }
+        }
+        remaining.push(m);
+      });
+      // Pass 2: assign newly pressed notes to nearest free finger, avoiding thumb on isolated black keys
+      remaining.forEach((m) => {
+        const k = keys[m];
+        let i = Math.max(0, Math.min(4, Math.round((k.x + k.w / 2 - s.tx) / s.tsp)));
+        if (k.black && i === thumbIdx && pressList.length <= 2) {
+          const alt = hd === "R" ? 1 : 3;
+          if (taken[alt] == null) i = alt;
+        }
         if (taken[i] != null) {
           let j = -1;
-          for (let d = 1; d < 5 && j < 0; d++) { if (i + d < 5 && taken[i + d] == null) j = i + d; else if (i - d >= 0 && taken[i - d] == null) j = i - d; }
+          for (let d = 1; d < 5 && j < 0; d++) {
+            if (i + d < 5 && taken[i + d] == null) j = i + d;
+            else if (i - d >= 0 && taken[i - d] == null) j = i - d;
+          }
           if (j < 0) return;
           i = j;
         }
         taken[i] = m;
       });
+
       s.f.forEach((f, i) => {
         const m = taken[i], k = m != null ? keys[m] : null;
         const tdx = k ? k.x + k.w / 2 - (s.x0 + i * s.sp) : 0;
-        f.dx += (tdx - f.dx) * ease(22);
-        f.pr += ((k ? 1 : 0) - f.pr) * ease(28);
-        f.bl += ((k && k.black ? 1 : 0) - f.bl) * ease(20);
+        f.dx += (tdx - f.dx) * ease(20);
+        f.pr += ((k ? 1 : 0) - f.pr) * ease(k ? 30 : 18);
+        f.bl += ((k && k.black ? 1 : 0) - f.bl) * ease(18);
+        f.held = m;
         if (k) f.m = m;
       });
     });
   }
 
-  /* the floor under the keyboard, where the palms rest */
-  function drawShelf(c, geo, dark, fullH) {
+  /* Glossy grand-piano keybed under the keyboard, with subtle live reflection of active keys */
+  function drawShelf(c, geo, dark, fullH, fx) {
     const y = geo.H, h = fullH - y; if (h <= 0) return;
     const q = c.createLinearGradient(0, y, 0, fullH);
-    q.addColorStop(0, dark ? "#151827" : "#e2ded4"); q.addColorStop(1, dark ? "#06070c" : "#cdc8bb");
+    if (dark) {
+      q.addColorStop(0, "#121520");
+      q.addColorStop(0.18, "#0b0d14");
+      q.addColorStop(1, "#040508");
+    } else {
+      q.addColorStop(0, "#ded9ce");
+      q.addColorStop(0.25, "#d6d1c5");
+      q.addColorStop(1, "#c4beb1");
+    }
     c.fillStyle = q; c.fillRect(0, y, geo.W, h);
-    const sh = c.createLinearGradient(0, y, 0, y + Math.min(14, h));
-    sh.addColorStop(0, "rgba(0,0,0,0.38)"); sh.addColorStop(1, "rgba(0,0,0,0)");
-    c.fillStyle = sh; c.fillRect(0, y, geo.W, Math.min(14, h));
+
+    // Subtle lacquered reflection of lit keys right onto the piano keybed (Rousseau / SeeMusic touch)
+    if (fx && fx.lit) {
+      const prevComp = c.globalCompositeOperation;
+      if (dark) c.globalCompositeOperation = "lighter";
+      const refH = Math.min(h * 0.65, 42);
+      for (let i = 0; i < geo.whites.length; i++) {
+        const m = geo.whites[i], L = fx.lit[m];
+        if (!L || fx.litFade[m]) continue;
+        const k = geo.keys[m]; if (!k) continue;
+        const rg = c.createLinearGradient(0, y, 0, y + refH);
+        const rgb = L === HANDS.R ? HANDS.R.beam : HANDS.L.beam;
+        rg.addColorStop(0, "rgba(" + rgb + "," + (dark ? "0.22" : "0.14") + ")");
+        rg.addColorStop(1, "rgba(" + rgb + ",0)");
+        c.fillStyle = rg;
+        c.fillRect(k.x - 1, y, k.w + 2, refH);
+      }
+      c.globalCompositeOperation = prevComp;
+    }
+
+    // Crisp recessed key-lip shadow + subtle satin highlight bevel
+    const sh = c.createLinearGradient(0, y, 0, y + Math.min(18, h));
+    sh.addColorStop(0, dark ? "rgba(0,0,0,0.65)" : "rgba(20,18,14,0.32)");
+    sh.addColorStop(1, "rgba(0,0,0,0)");
+    c.fillStyle = sh; c.fillRect(0, y, geo.W, Math.min(18, h));
+    c.fillStyle = dark ? "rgba(255,255,255,0.06)" : "rgba(255,255,255,0.4)";
+    c.fillRect(0, y + 1, geo.W, 1);
   }
 
-  /* finger numbers: a small badge on each key a finger is playing, just above the fingertip */
+  /* finger numbers: a small crisp badge on each key a finger is playing, clearly visible above the fingertip */
   function drawFingerBadges(c, g, geo) {
     const st = g.handSt; if (!st || geo.kw < 15) return;
     const hitY = geo.H - geo.kbH;
     ["L", "R"].forEach((hd) => {
       const s = st[hd]; if (!s || !s.on || s.drop > 0.5) return;
       s.f.forEach((f, i) => {
-        if (f.pr < 0.5 || f.m == null) return;
+        if (f.pr < 0.45 || f.m == null) return;
         const k = geo.keys[f.m]; if (!k) return;
-        const r = Math.max(7, Math.min(11, geo.kw * 0.34)), x = k.x + k.w / 2, y = hitY + (k.black ? geo.blackH * 0.22 : geo.blackH + r * 0.2);
-        c.globalAlpha = Math.min(1, (f.pr - 0.5) * 3);
+        const r = Math.max(7, Math.min(10.5, geo.kw * 0.32)), x = k.x + k.w / 2;
+        const y = hitY + (k.black ? geo.blackH * 0.24 : geo.blackH + r * 0.12);
+        c.globalAlpha = Math.min(1, (f.pr - 0.45) * 3);
         c.fillStyle = HANDS[hd].deep; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
         c.strokeStyle = "rgba(255,255,255,0.92)"; c.lineWidth = 1.5; c.stroke();
-        c.fillStyle = "#fff"; c.font = "800 " + Math.round(r * 1.3) + "px " + FONT; c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillStyle = "#fff"; c.font = "800 " + Math.round(r * 1.28) + "px " + FONT; c.textAlign = "center"; c.textBaseline = "middle";
         c.fillText(String(FINGER_ORDER[hd][i]), x, y + 0.5);
         c.textAlign = "left"; c.globalAlpha = 1;
       });
@@ -1955,9 +2374,9 @@
           draw(c, g, g.geo, colors, fx, now, reduce, dpr);
           if (shelf) {
             stepHands(g, g.geo, dt);
-            drawShelf(c, g.geo, colors.dark, h);
+            drawShelf(c, g.geo, colors.dark, h, fx);
             drawFingerBadges(c, g, g.geo);
-            if (window.FallingHands3D) window.FallingHands3D.render(hands3dRef.current, g, g.geo, h, toneRef.current);
+            if (window.FallingHands3D) window.FallingHands3D.render(hands3dRef.current, g, g.geo, h, toneRef.current, colors.dark);
           }
         }
         // 3b) the stave strip, when it is switched on
