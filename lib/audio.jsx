@@ -13,17 +13,17 @@
     ctx = new AC();
     masterGain = ctx.createGain();
     masterGain.gain.value = 0.55;
-    // tiny reverb-ish via short noise IR (optional, keep light)
+    // Warm concert-hall stereo reverb IR for grand piano resonance
     convolver = ctx.createConvolver();
-    const ir = ctx.createBuffer(2, ctx.sampleRate * 0.6, ctx.sampleRate);
+    const ir = ctx.createBuffer(2, Math.floor(ctx.sampleRate * 1.45), ctx.sampleRate);
     for (let c = 0; c < 2; c++) {
       const data = ir.getChannelData(c);
       for (let i = 0; i < data.length; i++) {
-        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 3);
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 2.6);
       }
     }
     convolver.buffer = ir;
-    const wet = ctx.createGain(); wet.gain.value = 0.12;
+    const wet = ctx.createGain(); wet.gain.value = 0.22;
     convolver.connect(wet).connect(masterGain);
     masterGain.connect(ctx.destination);
     return ctx;
@@ -161,16 +161,16 @@
       src.playbackRate.value = Math.pow(2, (midi - sm) / 12);
       const g = c.createGain();
       const peak = 2.2 * velocity;   // recordings peak ~0.25; match the synth level
-      // Let the note ring for its written length, then damp like a key release.
-      const hold = Math.max(dur, 0.3);
+      // Let the note ring for its written/pedaled length, then damp smoothly like a felt damper.
+      const hold = Math.max(dur, 0.35);
       g.gain.setValueAtTime(peak, t);
       g.gain.setValueAtTime(peak, t + hold);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + hold + 0.45);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + hold + 0.68);
       src.connect(g);
       g.connect(masterGain);
       g.connect(convolver);
       src.start(t);
-      src.stop(t + hold + 0.5);
+      src.stop(t + hold + 0.72);
     });
   }
 
