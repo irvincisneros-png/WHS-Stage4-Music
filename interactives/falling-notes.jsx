@@ -158,7 +158,7 @@
     const g = {
       meta, key: meta.key, name: meta.name, bpm: model.bpm, bpb: model.bpb,
       totalBeats: model.totalBeats, notes, sig: model.sig || null, tempo: model.tempo || null,
-      opts: { hands: "B", wait: true, speed: 1, metro: false, labels: true, otherHand: false, demo: false, loop: false, loopStart: 1, loopEnd: model.totalBeats / model.bpb },
+      opts: { hands: "B", wait: true, speed: 1, metro: false, labels: true, otherHand: false, demo: true, loop: false, loopStart: 1, loopEnd: model.totalBeats / model.bpb },
       flash: {}, tap: {}, geo: null,
     };
     buildSets(g); resetAll(g);
@@ -228,7 +228,8 @@
 
   function play(g) {
     if (g.finished) resetAll(g);
-    if (g.needCount || g.countNext) { g.needCount = false; g.countNext = false; g.countLeft = g.bpb; g.lastCountInt = g.bpb + 1; }
+    if (!g.opts.demo && (g.needCount || g.countNext)) { g.needCount = false; g.countNext = false; g.countLeft = g.bpb; g.lastCountInt = g.bpb + 1; }
+    else { g.needCount = false; g.countNext = false; g.countLeft = 0; }
     g.playing = true;
   }
   function pause(g) { g.playing = false; }
@@ -2127,7 +2128,7 @@
     const toneRef = React.useRef(handTone); toneRef.current = handTone;
     const hands3dRef = React.useRef(null);
     const [otherHand, setOtherHand] = React.useState(false);
-    const [demo, setDemo] = React.useState(false);
+    const [demo, setDemo] = React.useState(true);
     const [loop, setLoop] = React.useState(false);
     const [loopStart, setLoopStart] = React.useState(1);
     const [loopEnd, setLoopEnd] = React.useState(totalBars);
@@ -2194,12 +2195,13 @@
     function begin(d, fresh) {
       if (g.opts.demo !== d) { g.opts.demo = d; buildSets(g); resetAll(g); setDemo(d); }
       else if (fresh || g.finished) resetAll(g);
-      // ask for the mic but do not wait for it: the on-screen keys work without one
+      // ask for the mic only in Practice mode: on-screen keys still work without one
       if (!d && !MIC.listening) startListening();
       window.MusicAudio && window.MusicAudio.resume();
       detRef.current.reset();
       prevBest.current = bestPct(g.key, hands, wait);
       play(g);
+      setSnap((s) => ({ ...s, playing: true, finished: false, count: g.countLeft > 0, countN: g.countLeft > 0 ? Math.max(1, Math.ceil(g.countLeft - 1e-9)) : 0 }));
     }
     function togglePlay() {
       if (g.playing) { pause(g); return; }
@@ -2500,9 +2502,9 @@
               <button type="button" className="fn-play" onClick={togglePlay} aria-label={snap.playing ? "Pause" : "Play"} title={(snap.playing ? "Pause" : "Play") + " (space bar)"}>
                 <Icon n={snap.playing ? "pause" : "play"} size={22} />
               </button>
-              <button type="button" className={"fn-tempo-btn fn-stave-btn fn-demo-btn" + (demo ? " on" : "")} onClick={() => setDemo(!demo)}
-                aria-pressed={demo} title={demo ? "Turn off: you play the notes" : "The app plays the whole song so you can hear it"}>
-                <Icon n="sound" size={18} /><span className="fn-stave-lbl">Play it for me</span>
+              <button type="button" className={"fn-tempo-btn fn-stave-btn fn-demo-btn" + (!demo ? " on" : "")} onClick={() => setDemo(!demo)}
+                aria-pressed={!demo} title={!demo ? "Turn off Practice mode (the app plays the song for you)" : "Practice mode: play along and the app waits for you"}>
+                <Icon n="note" size={18} /><span className="fn-stave-lbl">Practice</span>
               </button>
               <button type="button" className="fn-icon-btn" onClick={restart} aria-label="Restart" title="Restart"><Icon n="restart" /></button>
               <TempoControl speed={speed} bpm={g.bpm} onChange={setSpeedClamped} />
@@ -2612,8 +2614,8 @@
             {snap.count && snap.countN ? <div className="fn-count" aria-hidden="true"><span key={snap.countN}>{snap.countN}</span></div> : null}
             {atStart ? (
               <div className="fn-idle">
-                <button type="button" className="fn-start" onClick={() => begin(false)}><Icon n="play" size={18} /> Play along</button>
-                <button type="button" className="fn-start ghost" onClick={() => begin(true)}><Icon n="sound" size={18} /> Hear it first</button>
+                <button type="button" className="fn-start" onClick={() => begin(true)}><Icon n="play" size={18} /> Play</button>
+                <button type="button" className="fn-start ghost" onClick={() => begin(false)}><Icon n="note" size={18} /> Practice (wait for me)</button>
               </div>
             ) : null}
             {snap.finished && !res && demo ? (
