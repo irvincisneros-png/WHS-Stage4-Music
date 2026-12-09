@@ -64,12 +64,12 @@
     const uniforms = {
       uSssColor: { value: new T.Color(TONES[0][1]) },
       uRimColor: { value: new T.Color(0xcad8ff) },
-      uRimStrength: { value: 0.24 },
+      uRimStrength: { value: 0.16 },
       uKeyDir: { value: new T.Vector3(-0.18, -0.32, 0.93).normalize() },
     };
     const mat = new T.MeshStandardMaterial({
       color: new T.Color(TONES[0][0]),
-      roughness: 0.62,
+      roughness: 0.74,
       metalness: 0.0,
       vertexColors: true,
       transparent: true,
@@ -115,7 +115,7 @@
             float wrapFill = max(0.0, (ndl + 0.55) / 1.55) * 0.14;
             // Velvety Fresnel rim so fingers read crisply over dark or bright keys
             float fresnel = pow(1.0 - clamp(dot(nrm, vdir), 0.0, 1.0), 2.4);
-            gl_FragColor.rgb += uSssColor * (sssBand * 0.25 + wrapFill * 0.36);
+            gl_FragColor.rgb += uSssColor * (sssBand * 0.16 + wrapFill * 0.24);
             gl_FragColor.rgb += mix(uSssColor, uRimColor, 0.62) * (fresnel * uRimStrength);
             // Smooth wrist fade-out so the forearm dissolves organically instead of a hard cut edge
             gl_FragColor.a *= vWristFade;
@@ -123,7 +123,7 @@
           #include <dithering_fragment>`
         );
     };
-    mat.customProgramCacheKey = () => "fn-skin-sss-fade-v2";
+    mat.customProgramCacheKey = () => "fn-skin-sss-fade-v3";
     return mat;
   }
 

@@ -917,25 +917,22 @@
       if (y < 0 || y > hitY) continue;
       if (b % bpb) { c.fillStyle = col.beatLine; c.fillRect(0, y, W, 1); }
     }
-    c.font = "600 10px " + FONT; c.textBaseline = "middle"; c.textAlign = "center";
+    c.font = "600 10px " + FONT; c.textBaseline = "middle"; c.textAlign = "left";
     for (let k = Math.max(0, Math.floor(beat / bpb)); k * bpb <= beat + look + 1e-6 && k * bpb < g.totalBeats; k++) {
       const y = Math.round(hitY - (k * bpb - beat) * ppb);
       if (y < 0 || y > hitY) continue;
       c.fillStyle = col.barLine; c.fillRect(0, y, W, 1);
       if (y < 56) continue; // keep clear of the readouts at the top of the stage
-      const lab = String(k + 1), pw = lab.length * 6.5 + 12;
-      c.fillStyle = col.pill; rr(c, 6, y - 20, pw, 16, 8); c.fill();
-      c.fillStyle = col.pillText; c.fillText(lab, 6 + pw / 2, y - 11.5);
+      c.fillStyle = col.pillText; c.fillText(String(k + 1), 10, y - 9);
     }
-    c.textAlign = "left";
 
-    // bloom, part 2: last frame's glow, stretched back up under the notes (a soft core and a wide halo)
+    // bloom, part 2: last frame's glow, stretched back up under the notes (subtle studio halo)
     if (dark && fx.glowReady && fx.glowA) {
       const A = fx.glowA, B = fx.glowB;
       c.save();
       c.globalCompositeOperation = "lighter"; c.imageSmoothingEnabled = true;
-      c.globalAlpha = 0.5; c.drawImage(A, 0, 0, A.width * 4, A.height * 4);
-      c.globalAlpha = 0.85; c.drawImage(B, 0, 0, B.width * 12, B.height * 12);
+      c.globalAlpha = 0.22; c.drawImage(A, 0, 0, A.width * 4, A.height * 4);
+      c.globalAlpha = 0.38; c.drawImage(B, 0, 0, B.width * 12, B.height * 12);
       c.restore();
     }
 
@@ -975,7 +972,7 @@
       const pad = k.black ? 0.5 : Math.min(2.5, k.w * 0.09);
       const h = Math.max(6, yb - yt), x = k.x + pad, w = k.w - pad * 2, y0 = yb - h;
       if (w < 2) continue;
-      const r = Math.min(7, w / 2.6, h / 2);
+      const r = Math.min(5, w / 2.8, h / 2);
       const missed = n.status === "miss", hit = n.status === "hit" || n.status === "skip";
       c.globalAlpha = !scored ? 0.3 : missed ? 0.5 : hit ? 0.45 : 1;
       if (scored && !missed && !hit) {
@@ -992,28 +989,17 @@
       c.save(); c.translate(0, y0); c.scale(1, h / 100);
       c.fillStyle = missed ? G.miss : n.hand === "R" ? (k.black ? G.Rb : G.R) : (k.black ? G.Lb : G.L); c.fill();
       c.restore();
-      // glass edge + a soft shine down the left side
-      rr(c, x + 0.5, y0 + 0.5, w - 1, h - 1, Math.max(0, r - 0.5));
-      c.strokeStyle = "rgba(255,255,255,0.36)"; c.lineWidth = 1; c.stroke();
-      if (w >= 12 && h >= 12) { c.fillStyle = "rgba(255,255,255,0.17)"; rr(c, x + 2, y0 + 3, Math.max(2, w * 0.16), h - 6, 2); c.fill(); }
-      // bright cap along the top edge, like light catching the end of a glass bar
-      if (w >= 8 && h >= 10) { c.fillStyle = "rgba(255,255,255,0.42)"; rr(c, x + Math.min(r, 3), y0 + 1.2, w - Math.min(r, 3) * 2, 1.6, 0.8); c.fill(); }
+      // subtle top bevel only (matte squircle)
+      if (w >= 8 && h >= 10) { c.fillStyle = "rgba(255,255,255,0.28)"; rr(c, x + Math.min(r, 3), y0 + 1, w - Math.min(r, 3) * 2, 1.5, 0.75); c.fill(); }
       if (missed && scored) { c.strokeStyle = hnd.flat; c.setLineDash([3, 3]); c.lineWidth = 1.5; rr(c, x, y0, w, h, r); c.stroke(); c.setLineDash([]); }
-      // note name in a small rounded label near the bottom of the bar
-      if (labelsOn && h >= 18 && w >= 8 && w < 17) {
-        // narrow keys (phones): plain bold letter, no pill
+      // clean bare note name centered near the bottom of the bar
+      if (labelsOn && h >= 18 && w >= 8) {
         const lab = n._lab || (n._lab = nameIn(g, n.midi));
-        const fs = Math.max(8, Math.min(12, Math.floor(lab.length > 1 ? w * 0.72 : w * 0.85)));
-        c.fillStyle = "#fff"; c.font = "700 " + fs + "px " + FONT; c.textAlign = "center"; c.textBaseline = "middle";
-        c.fillText(lab, x + w / 2, yb - 4 - fs / 2);
-        c.textAlign = "left";
-      } else if (labelsOn && h >= 26 && w >= 17) {
-        const lab = n._lab || (n._lab = nameIn(g, n.midi));
-        const fs = Math.max(11, Math.min(13, Math.floor(w * 0.42))), lw = Math.min(w - 4, lab.length * fs * 0.62 + 10);
-        const ly = yb - 5 - 16;
-        c.fillStyle = "rgba(6,10,28,0.36)"; rr(c, x + w / 2 - lw / 2, ly, lw, 16, 8); c.fill();
-        c.fillStyle = "#fff"; c.font = "600 " + fs + "px " + FONT; c.textAlign = "center"; c.textBaseline = "middle";
-        c.fillText(lab, x + w / 2, ly + 8.5);
+        const fs = w < 17
+          ? Math.max(8, Math.min(11, Math.floor(lab.length > 1 ? w * 0.72 : w * 0.82)))
+          : Math.max(10, Math.min(12.5, Math.floor(w * 0.42)));
+        c.fillStyle = "rgba(255,255,255,0.96)"; c.font = "700 " + fs + "px " + FONT; c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillText(lab, x + w / 2, yb - (w < 17 ? 4 : 6) - fs / 2);
         c.textAlign = "left";
       }
       c.globalAlpha = 1;
@@ -1026,12 +1012,12 @@
     // held notes: a steady light beam above the key and a bright "saber" line where the note meets it
     {
       if (dark) c.globalCompositeOperation = "lighter";
-      const beamH = Math.min(150, hitY * 0.45);
+      const beamH = Math.min(95, hitY * 0.34);
       for (let m = geo.a; m <= geo.b; m++) {
         const hv = fx.held[m]; if (!hv) continue;
         const k = keys[m]; if (!k) continue;
         const hd = HAND_BY_IDX[hv - 1], f = reduce ? 1 : 0.86 + 0.14 * Math.sin(now / 70 + m * 1.7);
-        c.globalAlpha = (dark ? 0.34 : 0.3) * f; c.fillStyle = hv === 1 ? G.beamR : G.beamL;
+        c.globalAlpha = (dark ? 0.26 : 0.22) * f; c.fillStyle = hv === 1 ? G.beamR : G.beamL;
         c.fillRect(k.x + 1, hitY - beamH, k.w - 2, beamH);
         c.globalAlpha = dark ? 0.95 : 0.8; c.fillStyle = dark ? "#ffffff" : hd.deep;
         rr(c, k.x + 1.5, hitY - 4, k.w - 3, 3, 1.5); c.fill();
@@ -1367,13 +1353,13 @@
     const y = geo.H, h = fullH - y; if (h <= 0) return;
     const q = c.createLinearGradient(0, y, 0, fullH);
     if (dark) {
-      q.addColorStop(0, "#121520");
-      q.addColorStop(0.18, "#0b0d14");
-      q.addColorStop(1, "#040508");
+      q.addColorStop(0, "#0d0d11");
+      q.addColorStop(0.22, "#09090c");
+      q.addColorStop(1, "#050507");
     } else {
-      q.addColorStop(0, "#ded9ce");
-      q.addColorStop(0.25, "#d6d1c5");
-      q.addColorStop(1, "#c4beb1");
+      q.addColorStop(0, "#e9e5dc");
+      q.addColorStop(0.25, "#e2ddd3");
+      q.addColorStop(1, "#d5d0c4");
     }
     c.fillStyle = q; c.fillRect(0, y, geo.W, h);
 
@@ -1557,7 +1543,8 @@
       };
       list.forEach((it) => {
         const ok = it.val.flags > 0 && together.get(Math.round(it.start * 32)) === 1, prev = run[run.length - 1];
-        if (prev && ok && Math.floor(grid(it.start) / unit + 1e-6) === Math.floor(grid(prev.start) / unit + 1e-6)
+        if (prev && ok && it.heads[0].n.hand === prev.heads[0].n.hand
+          && Math.floor(grid(it.start) / unit + 1e-6) === Math.floor(grid(prev.start) / unit + 1e-6)
           && Math.abs(it.start - (prev.start + prev.val.beats * q)) < 0.09) run.push(it);
         else { flush(); if (ok) run.push(it); }
       });
@@ -1607,8 +1594,8 @@
 
   function staveColors(dark) {
     return dark
-      ? { line: "rgba(255,255,255,0.44)", ink: "#eef1fb", soft: "rgba(238,241,251,0.5)", R: "#8fb1ff", L: "#ffc46b", bar: "rgba(255,255,255,0.3)", now: "#b9ccff", bg: "13,18,38", miss: "#ff7a7a" }
-      : { line: "rgba(22,22,26,0.6)", ink: "#16161a", soft: "rgba(22,22,26,0.5)", R: "#2762e0", L: "#d9760f", bar: "rgba(22,22,26,0.32)", now: "#2762e0", bg: "255,255,255", miss: "#d92d20" };
+      ? { line: "rgba(255,255,255,0.36)", ink: "#f4f4f6", soft: "rgba(244,244,246,0.5)", R: "#8eb0ff", L: "#ffbf66", bar: "rgba(255,255,255,0.28)", now: "#93b4ff", bg: "17,17,22", miss: "#ff7a7a" }
+      : { line: "rgba(22,22,26,0.52)", ink: "#18181b", soft: "rgba(24,24,27,0.5)", R: "#2558d4", L: "#c96514", bar: "rgba(24,24,27,0.28)", now: "#2558d4", bg: "255,255,255", miss: "#d92d20" };
   }
   /* clefs and accidentals are drawn as shapes (not font characters) so they look the same on every device.
      Units: 1 = the gap between two stave lines, y pointing up. */
@@ -1703,7 +1690,7 @@
     const staves = both ? ["treble", "bass"] : [S.mode];
     const yOf = (staff, step) => top[staff] + 4 * s - (step - STAFF_BOT[staff]) * s / 2;
     const nk = Math.abs(S.k), xLeft = Math.max(8, s * 0.9), xKey = xLeft + 3.4 * s, xTime = xKey + nk * 1.05 * s + (nk ? 0.5 * s : 0);
-    const headEnd = xTime + (S.sig[0] > 9 ? 3.1 : 2.3) * s, xNow = headEnd + 2.4 * s;
+    const headEnd = xTime + (S.sig[0] > 9 ? 3.1 : 2.3) * s, xNow = headEnd + 3.0 * s;
     const ppb = Math.min(16 * s, Math.max((W - xNow) / (4 * bpb), (1.9 * s) / S.minBeats));
     const yTop = top[staves[0]], yBot = top[staves[staves.length - 1]] + 4 * s;
     const lines = (x1, x2) => {
@@ -1735,7 +1722,9 @@
       c.beginPath(); c.moveTo(xa, ya); c.lineTo(xb, yb); c.lineTo(xb, yb + t); c.lineTo(xa, ya + t); c.closePath(); c.fill();
     };
 
-    // bar lines and bar numbers
+    // bar lines, notes, letters, and rests clipped cleanly to the scrolling area right of the clef/time-sig header
+    c.save();
+    c.beginPath(); c.rect(headEnd, 0, Math.max(0, W - headEnd), H); c.clip();
     c.font = "600 " + Math.max(9, Math.round(s * 1.05)) + "px " + FONT; c.textAlign = "left"; c.textBaseline = "alphabetic";
     const firstBar = Math.max(0, Math.floor((beat - (xNow - headEnd) / ppb) / bpb));
     for (let b = firstBar; b * bpb <= g.totalBeats + 1e-6; b++) {
@@ -1887,6 +1876,7 @@
       drawRest(c, r.beats, x, top[r.staff] + 2 * s, s, r.staff === "treble" ? col.R : col.L);
     }
     c.globalAlpha = 1;
+    c.restore();
 
     // the "now" line
     c.fillStyle = col.now; c.globalAlpha = 0.9;
@@ -2103,9 +2093,9 @@
             </section>
             <section className="fn-sec" aria-labelledby="fn-sec-display">
               <h3 id="fn-sec-display">Display</h3>
-              <Switch label="Note names" checked={s.labels} onChange={s.setLabels} />
+              <Switch label="Key & note labels" checked={s.labels} onChange={s.setLabels} />
               <Switch label="Show the stave" checked={s.stave} onChange={s.setStave} hint="See the notes as written music, moving with the song." />
-              {s.stave ? <Switch label="Letters under the notes" checked={s.staveNames} onChange={s.setStaveNames} hint="Each note on the stave shows its letter name." /> : null}
+              {s.stave ? <Switch label="Stave note letters" checked={s.staveNames} onChange={s.setStaveNames} hint="Each note on the stave shows its letter name." /> : null}
               <Switch label="Show hands" checked={s.showHands} onChange={s.setShowHands} hint="Two hands play along on the keys. The number shows which finger to use." />
               {s.showHands ? (
                 <div className="fn-row">
@@ -2175,6 +2165,7 @@
     const handsRef = React.useRef(showHands); handsRef.current = showHands;
     const toneRef = React.useRef(handTone); toneRef.current = handTone;
     const hands3dRef = React.useRef(null);
+    const badgesRef = React.useRef(null);
     const [otherHand, setOtherHand] = React.useState(false);
     const [demo, setDemo] = React.useState(true);
     const [loop, setLoop] = React.useState(false);
@@ -2425,8 +2416,15 @@
           if (shelf) {
             stepHands(g, g.geo, dt);
             drawShelf(c, g.geo, colors.dark, h, fx);
-            drawFingerBadges(c, g, g.geo);
             if (window.FallingHands3D) window.FallingHands3D.render(hands3dRef.current, g, g.geo, h, toneRef.current, colors.dark);
+            const bv = badgesRef.current;
+            if (bv) {
+              if (bv.width !== Math.round(w * dpr) || bv.height !== Math.round(h * dpr)) { bv.width = Math.round(w * dpr); bv.height = Math.round(h * dpr); }
+              const bc = bv.getContext("2d");
+              bc.setTransform(dpr, 0, 0, dpr, 0, 0);
+              bc.clearRect(0, 0, w, h);
+              drawFingerBadges(bc, g, g.geo);
+            }
           }
         }
         // 3b) the stave strip, when it is switched on
@@ -2611,15 +2609,13 @@
               aria-label={"Falling notes for " + g.name + ". " + status}
               style={{ width: size.w + "px", height: size.h + "px" }} />
             {showHands ? <canvas ref={hands3dRef} className="fn-hands3d" aria-hidden="true" style={{ width: size.w + "px", height: size.h + "px" }} /> : null}
+            {showHands ? <canvas ref={badgesRef} className="fn-badges" aria-hidden="true" style={{ width: size.w + "px", height: size.h + "px" }} /> : null}
             <div className="fn-hud">
               <span className="fn-hud-start">
                 <span className="fn-pill fn-barlbl">
                   <button type="button" className="fn-barbtn" aria-label="Back one bar" title="Back one bar (left arrow)" onClick={() => goBar(-1)}><Icon n="chevL" size={16} /></button>
                   <span>Bar {Math.min(snap.bar || 1, totalBars)}<small>/{totalBars}</small></span>
                   <button type="button" className="fn-barbtn" aria-label="Forward one bar" title="Forward one bar (right arrow)" onClick={() => goBar(1)}><Icon n="chevR" size={16} /></button>
-                </span>
-                <span className="fn-pill fn-legend" aria-label="Colours: orange is the left hand, blue is the right hand">
-                  <i className="fn-dot l" aria-hidden="true" /><span>Left</span><i className="fn-dot r" aria-hidden="true" /><span>Right</span>
                 </span>
               </span>
               <span className="fn-hud-end">
@@ -2726,7 +2722,7 @@
     const out = { R: "", L: "" };
     m.events.forEach((e) => {
       const x = e.start / total * W, w = Math.max(1.4, e.dur / total * W - 0.5);
-      const y = padY + (hi - e.midi + off) * rowH, h = Math.max(2.4, rowH - 0.2);
+      const y = padY + (hi - e.midi + off) * rowH, h = Math.max(2.2, rowH - 0.3);
       out[e.hand] += "M" + x.toFixed(1) + " " + y.toFixed(1) + "h" + w.toFixed(1) + "v" + h.toFixed(1) + "h-" + w.toFixed(1) + "z";
     });
     return (thumbCache[meta.key] = { ...out, bpb: m.bpb, sig: m.sig ? m.sig[0] + "/" + m.sig[1] : m.bpb + "/4", secs: songSecs(m), W, H });
@@ -2735,8 +2731,8 @@
     const t = thumbPaths(meta);
     return (
       <svg className="fn-thumb" viewBox={"0 0 " + t.W + " " + t.H} preserveAspectRatio="none" aria-hidden="true" focusable="false">
-        <path d={t.L} fill="#ffa63d" opacity="0.95" />
-        <path d={t.R} fill="#6f9bff" opacity="0.95" />
+        <path d={t.L} fill="#e69538" opacity="0.92" />
+        <path d={t.R} fill="#4a7df0" opacity="0.92" />
       </svg>
     );
   }
@@ -2810,7 +2806,7 @@
     favs.concat(recent).forEach((k) => { if (byKey[k] && yours.indexOf(byKey[k]) < 0) yours.push(byKey[k]); });
     if (yours.length) out.push({ id: "yours", title: "Your songs", songs: yours });
     const mine = songs.filter((s) => s.mine).sort((a, b) => (b.added || 0) - (a.added || 0));
-    if (myOk || mine.length) out.push({ id: "mine", title: "My songs", songs: mine, mine: true });
+    if (mine.length) out.push({ id: "mine", title: "My songs", songs: mine, mine: true });
     const easy = songs.filter((s) => s.level === "Easy" && !s.mine).sort(byLevelName);
     if (easy.length) out.push({ id: "start", title: "Start here", songs: easy });
     const taken = {};
@@ -2846,23 +2842,20 @@
     );
   }
   function SongCard({ s, fav, openSong, toggleFav, onRemove }) {
-    const stars = bestStars(s.key), t = thumbPaths(s), lv = Math.max(0, LEVELS.indexOf(s.level)) + 1;
+    const stars = bestStars(s.key), t = thumbPaths(s);
     return (
       <li className="fn-song">
         <button type="button" className="fn-card" onClick={() => openSong(s)}>
           <span className="fn-card-art">
             <Thumb meta={s} />
             <span className="fn-card-play" aria-hidden="true"><Icon n="play" size={20} /></span>
-            <span className="fn-card-time">{fmtTime(t.secs)}</span>
           </span>
           <span className="fn-card-body">
             <span className="fn-card-name">{s.name}</span>
             <span className="fn-card-by">{byline(s)}</span>
             <span className="fn-card-meta">
               <span className={"fn-level " + s.level.toLowerCase()}>{s.level}</span>
-              <span className={"fn-dots " + s.level.toLowerCase()} aria-hidden="true">{[1, 2, 3].map((i) => <i key={i} className={i <= lv ? "on" : ""} />)}</span>
-              <span className="fn-sig">{t.sig}</span>
-              {stars > 0 ? <Stars n={stars} /> : <span className="fn-new">New</span>}
+              {stars > 0 ? <Stars n={stars} /> : <span className="fn-card-time">{fmtTime(t.secs)}</span>}
             </span>
           </span>
         </button>
