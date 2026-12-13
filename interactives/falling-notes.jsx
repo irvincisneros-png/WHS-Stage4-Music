@@ -217,6 +217,17 @@
     }
     return bpm * g.opts.speed / 60;
   }
+  /* real seconds from beat a to beat z, following the song's tempo changes and the speed setting */
+  function secsBetween(g, a, z) {
+    const t = g.tempo, k = 60 / g.opts.speed;
+    if (!t || !t.length) return (z - a) / g.bpm * k;
+    let s = 0;
+    for (let i = 0; i < t.length; i++) {
+      const lo = Math.max(a, i ? t[i][0] : -Infinity), hi = Math.min(z, i + 1 < t.length ? t[i + 1][0] : Infinity);
+      if (hi > lo) s += (hi - lo) / t[i][1] * k;
+    }
+    return s;
+  }
   /* how long a model lasts in seconds */
   function songSecs(m) {
     const t = m.tempo;
@@ -246,7 +257,7 @@
     while (g.sndIdx < g.notes.length && g.notes[g.sndIdx].start <= ahead + 1e-9) {
       const n = g.notes[g.sndIdx++];
       if (o.demo || (o.otherHand && !isScored(g, n))) {
-        H.playNote(n.midi, Math.max(0.3, Math.max(n.dur, n.ring || 0) / bps), o.demo ? 0.5 : 0.7, now + Math.max(0, (n.start - g.beat) / bps) * 1000);
+        H.playNote(n.midi, Math.max(0.3, secsBetween(g, n.start, n.start + Math.max(n.dur, n.ring || 0))), o.demo ? 0.5 : 0.7, now + Math.max(0, secsBetween(g, g.beat, n.start)) * 1000);
       }
     }
   }
