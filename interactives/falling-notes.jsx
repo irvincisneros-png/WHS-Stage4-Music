@@ -39,8 +39,9 @@
       const s = packed[k], m = s.m;
       out.push({
         key: k, name: s.name, tag: s.tag, level: s.level || "Hard", song: { note: s.note },
+        // Optional m.v contains source MIDI velocities in the same order as m.e.
         // m.tm: the song's own tempo changes, [[beat, bpm], ...]. m.k: optional key changes, [[beat, fifths], ...]. A 5th number on a note is how long it rings with the pedal down.
-        model: { bpb: m.b, bpm: m.p, totalBeats: m.t, sig: m.s || null, tempo: m.tm || null, keys: m.k || null, take: m.take, events: m.e.map((e) => ({ midi: e[0], start: e[1], dur: e[2], hand: e[3] ? "L" : "R", ring: e[4] || 0 })) },
+        model: { bpb: m.b, bpm: m.p, totalBeats: m.t, sig: m.s || null, tempo: m.tm || null, keys: m.k || null, take: m.take, events: m.e.map((e, i) => ({ strike: m.v?.[i], midi: e[0], start: e[1], dur: e[2], hand: e[3] ? "L" : "R", ring: e[4] || 0 })) },
       });
     });
     // dev scale test: ?testmany=1 lists every song ten times (suffixed keys and names) to check a 200+ song library
@@ -173,6 +174,11 @@
       });
       g.written = g.performance.map(n => ({ ...n.written, get status() { return n.status; } }));
       g.performance.sort((a, b) => a.start - b.start || a.midi - b.midi);
+    } else {
+      const lyrical = ["amazing", "greensleeves", "morning", "canon", "silentNight", "firstNoel",
+        "cityOfStars", "miaSebastian", "furElise", "runaway", "beforeSpringEnds"];
+      const crisp = ["jingle", "saints", "deckHalls", "mouseHunt", "flintstonesTheme", "stillStanding"];
+      FC.shapePlayback(notes, g.bpb, lyrical.includes(meta.key) ? "lyrical" : crisp.includes(meta.key) ? "crisp" : "normal");
     }
     buildSets(g); resetAll(g);
     return g;
@@ -277,10 +283,14 @@
     while (g.sndIdx < g.notes.length && g.notes[g.sndIdx].start <= ahead + 1e-9) {
       const n = g.notes[g.sndIdx++];
       if (o.demo || (o.otherHand && !isScored(g, n))) {
-        const dur = n.seconds ? n.seconds / o.speed
-          : Math.max(0.3, secsBetween(g, n.start, n.start + Math.max(n.dur, n.ring || 0)));
+        const beats = (o.demo && n.unisonBeats) || n.soundBeats || Math.max(n.dur, n.ring || 0);
+        let dur = n.seconds ? n.seconds / o.speed : secsBetween(g, n.start, n.start + beats);
+        if (o.loop) dur = Math.min(dur, secsBetween(g, n.start, endB));
         const at = now + Math.max(0, secsBetween(g, g.beat, n.start)) * 1000;
-        H.playNote(n.midi, dur, n.velocity || (o.demo ? 0.5 : 0.7), at, !!n.seconds);
+        // Two parts on the same key are a single piano attack.
+        const prev = g.notes[g.sndIdx - 2];
+        if (o.demo && prev && prev.start === n.start && prev.midi === n.midi) continue;
+        H.playNote(n.midi, dur, n.velocity || (o.demo ? 0.5 : 0.7), at, true);
       }
     }
   }
@@ -304,7 +314,7 @@
       if (chordDone(g.waitChord)) { g.waiting = false; g.waitChord = null; } else return;
     }
     // Do not count the frame before Play was pressed against the first note.
-    if (g.firstFrame && o.demo && g.performance) { dt = 0; now = performance.now(); }
+    if (g.firstFrame && o.demo) { dt = 0; now = performance.now(); }
     g.firstFrame = false;
     let nb = g.beat + dt * bps;
     const change = g.tempo && g.tempo[(g.tempoIdx || 0) + 1];
