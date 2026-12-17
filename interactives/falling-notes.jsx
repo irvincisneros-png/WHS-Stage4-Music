@@ -40,7 +40,7 @@
       out.push({
         key: k, name: s.name, tag: s.tag, level: s.level || "Hard", song: { note: s.note },
         // m.tm: the song's own tempo changes, [[beat, bpm], ...]. m.k: optional key changes, [[beat, fifths], ...]. A 5th number on a note is how long it rings with the pedal down.
-        model: { bpb: m.b, bpm: m.p, totalBeats: m.t, sig: m.s || null, tempo: m.tm || null, keys: m.k || null, events: m.e.map((e) => ({ midi: e[0], start: e[1], dur: e[2], hand: e[3] ? "L" : "R", ring: e[4] || 0 })) },
+        model: { bpb: m.b, bpm: m.p, totalBeats: m.t, sig: m.s || null, tempo: m.tm || null, keys: m.k || null, take: m.take, events: m.e.map((e) => ({ midi: e[0], start: e[1], dur: e[2], hand: e[3] ? "L" : "R", ring: e[4] || 0 })) },
       });
     });
     // dev scale test: ?testmany=1 lists every song ten times (suffixed keys and names) to check a 200+ song library
@@ -161,14 +161,33 @@
       opts: { hands: "B", wait: true, speed: 1, metro: false, labels: true, otherHand: false, demo: true, loop: false, loopStart: 1, loopEnd: model.totalBeats / model.bpb },
       flash: {}, tap: {}, geo: null,
     };
+    // A take has one [start beat, held beats, sounding seconds, gain] per
+    // written note, before sorting by performance time.
+    // Keep the stave and practice targets on the original musical grid.
+    if (model.take && model.take.e.length === notes.length) {
+      g.score = notes;
+      g.scoreTempo = g.tempo;
+      g.performance = notes.map((n, i) => {
+        const [start, dur, seconds, velocity] = model.take.e[i];
+        return { ...n, start, dur, seconds, velocity, written: n };
+      });
+      g.written = g.performance.map(n => ({ ...n.written, get status() { return n.status; } }));
+      g.performance.sort((a, b) => a.start - b.start || a.midi - b.midi);
+    }
     buildSets(g); resetAll(g);
     return g;
   }
   const isScored = (g, n) => g.opts.hands === "B" || n.hand === g.opts.hands;
   function buildSets(g) {
+    if (g.performance) {
+      g.notes = g.opts.demo ? g.performance : g.score;
+      g.tempo = g.opts.demo ? g.meta.model.take.tm : g.scoreTempo;
+      g.stave = g.handSt = null;
+      g.tempoIdx = 0;
+    }
     g.scored = g.notes.filter((n) => isScored(g, n));
     g.other = g.notes.filter((n) => !isScored(g, n));
-    g.chords = FC.groupChords(g.scored, "B");
+    g.chords = FC.groupChords(g.scored, "B", g.performance && g.opts.demo ? 0.001 : undefined);
   }
   const homeBeat = (g) => (g.opts.loop ? (Math.max(1, g.opts.loopStart) - 1) * g.bpb : 0);
   function reindex(g) {
@@ -241,6 +260,7 @@
     if (g.finished) resetAll(g);
     if (!g.opts.demo && (g.needCount || g.countNext)) { g.needCount = false; g.countNext = false; g.countLeft = g.bpb; g.lastCountInt = g.bpb + 1; }
     else { g.needCount = false; g.countNext = false; g.countLeft = 0; }
+    g.firstFrame = true;
     g.playing = true;
   }
   function pause(g) { g.playing = false; }
@@ -257,7 +277,10 @@
     while (g.sndIdx < g.notes.length && g.notes[g.sndIdx].start <= ahead + 1e-9) {
       const n = g.notes[g.sndIdx++];
       if (o.demo || (o.otherHand && !isScored(g, n))) {
-        H.playNote(n.midi, Math.max(0.3, secsBetween(g, n.start, n.start + Math.max(n.dur, n.ring || 0))), o.demo ? 0.5 : 0.7, now + Math.max(0, secsBetween(g, g.beat, n.start)) * 1000);
+        const dur = n.seconds ? n.seconds / o.speed
+          : Math.max(0.3, secsBetween(g, n.start, n.start + Math.max(n.dur, n.ring || 0)));
+        const at = now + Math.max(0, secsBetween(g, g.beat, n.start)) * 1000;
+        H.playNote(n.midi, dur, n.velocity || (o.demo ? 0.5 : 0.7), at, !!n.seconds);
       }
     }
   }
@@ -280,7 +303,15 @@
     if (g.waiting) {
       if (chordDone(g.waitChord)) { g.waiting = false; g.waitChord = null; } else return;
     }
+    // Do not count the frame before Play was pressed against the first note.
+    if (g.firstFrame && o.demo && g.performance) { dt = 0; now = performance.now(); }
+    g.firstFrame = false;
     let nb = g.beat + dt * bps;
+    const change = g.tempo && g.tempo[(g.tempoIdx || 0) + 1];
+    if (change && nb > change[0]) {
+      const remaining = dt - (change[0] - g.beat) / bps;
+      nb = change[0] + remaining * change[1] * o.speed / 60;
+    }
     // reaching chords
     while (g.chordIdx < g.chords.length && g.chords[g.chordIdx].start <= nb + 1e-9) {
       const c = g.chords[g.chordIdx++];
@@ -410,7 +441,7 @@
   }
 
   /* which key is at (x, y) on the canvas? null above the keyboard */
-  function keyAt(geo, x, y) {
+  function pianoKeyAt(geo, x, y) {
     if (!geo) return null;
     const hitY = geo.H - geo.kbH;
     if (y < hitY || y > geo.H || x < 0 || x >= geo.W) return null;
@@ -1536,7 +1567,7 @@
 
   /* work out, once per song, how every note is written */
   function buildStave(g) {
-    const notes = g.notes, bpb = g.bpb;
+    const notes = g.written && g.opts.demo ? g.written : g.notes, bpb = g.bpb;
     const sig = g.sig || [bpb, 4];
     const q = bpb / ((sig[0] * 4) / sig[1]); // the song's beats per crotchet: 1 as a rule, 2 when it counts in quavers
     const keys = keyMapOf(g), k = keys[0].k;
@@ -2398,7 +2429,7 @@
     const hooks = React.useMemo(() => ({
       click: (acc) => { window.MusicAudio && window.MusicAudio.click(acc); },
       // `at` (optional): the moment the note should sound, on the performance.now() clock
-      playNote: (midi, dur, vel, at) => { window.MusicAudio && window.MusicAudio.playPiano(FC.midiToName(midi), dur, vel || 0.7, at ? Math.max(0, (at - performance.now()) / 1000) : 0); },
+      playNote: (midi, dur, vel, at, expressive) => { window.MusicAudio && window.MusicAudio.playPiano(FC.midiToName(midi), dur, vel || 0.7, at ? Math.max(0, (at - performance.now()) / 1000) : 0, expressive); },
       testPlay: (midis, dur) => { if (MIC.listening) MIC.synth(midis, dur); },
       finished: (res) => { if (res.stars === 3 && window.MusicAudio) window.MusicAudio.ding(true); },
     }), []);
@@ -2440,10 +2471,26 @@
       begin(demo);
     }
     /* tap or click a key on the on-screen keyboard */
-    function tapKey(midi) {
+    const taps = React.useRef(new Map());
+    React.useEffect(() => {
+      const voices = taps.current;
+      return () => {
+        for (const voice of voices.values()) { voice.released = true; voice.release?.(); }
+        voices.clear();
+      };
+    }, [g]);
+    function tapKey(midi, y, e) {
       const now = performance.now();
       window.MusicAudio && window.MusicAudio.resume();
-      hooks.playNote(midi, 0.7, 0.7);
+      // A mouse and most touchscreens report no useful pressure. The back
+      // of each key plays softly and the front plays more firmly.
+      const geo = g.geo, depth = geo.keys[midi].black ? geo.blackH : geo.kbH;
+      const position = Math.max(0, Math.min(1, (y - geo.H + geo.kbH) / depth));
+      const force = e.pointerType === "pen" && e.pressure > 0 ? e.pressure : position;
+      const voice = { live: true };
+      taps.current.set(e.pointerId, voice);
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+      window.MusicAudio?.playPiano(FC.midiToName(midi), 8, 0.20 + 0.61 * force, 0, voice);
       g.tap[midi] = now;
       g.ignoreUntil = now + 400; // the mic must not count this sound a second time
       if (!g.opts.demo) onHeard(g, midi, now, 0);
@@ -2488,13 +2535,19 @@
     function onStageDown(e) {
       if (e.button != null && e.button > 0) return;
       const p = stagePoint(e); if (!p) return;
-      const m = keyAt(g.geo, p[0], p[1]);
-      if (m != null) { e.preventDefault(); tapKey(m); return; }
+      const m = pianoKeyAt(g.geo, p[0], p[1]);
+      if (m != null) { e.preventDefault(); tapKey(m, p[1], e); return; }
       if (!g.geo) return;
       scrub.current = { id: e.pointerId, y: p[1], beat: g.beat, was: g.playing, moved: false };
       try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     }
     function onStageUp(e) {
+      const voice = taps.current.get(e.pointerId);
+      if (voice) {
+        voice.released = true;
+        voice.release?.();
+        taps.current.delete(e.pointerId);
+      }
       const sc = scrub.current;
       if (!sc || sc.id !== e.pointerId) return;
       scrub.current = null;
@@ -2516,7 +2569,7 @@
       }
       const cv = canvasRef.current; if (!cv || e.pointerType === "touch") return;
       const p = stagePoint(e);
-      const over = !!p && keyAt(g.geo, p[0], p[1]) != null;
+      const over = !!p && pianoKeyAt(g.geo, p[0], p[1]) != null;
       if (cv.dataset.keys !== String(over)) cv.dataset.keys = String(over);
     }
     function restart() { resetAll(g); detRef.current.reset(); }
@@ -2798,7 +2851,7 @@
 
           <div className="fn-stage" ref={wrapRef}>
             <canvas ref={canvasRef} role="img" tabIndex={0} onPointerDown={onStageDown} onPointerMove={onStageMove}
-              onPointerUp={onStageUp} onPointerCancel={onStageUp} onWheel={onStageWheel}
+              onPointerUp={onStageUp} onPointerCancel={onStageUp} onLostPointerCapture={onStageUp} onWheel={onStageWheel}
               aria-label={"Falling notes for " + g.name + ". " + status}
               style={{ width: size.w + "px", height: size.h + "px" }} />
             {showHands ? <canvas ref={hands3dRef} className="fn-hands3d" aria-hidden="true" style={{ width: size.w + "px", height: size.h + "px" }} /> : null}

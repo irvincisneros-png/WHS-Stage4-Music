@@ -147,14 +147,14 @@
   }
 
   // `delay` (seconds, optional) books the note that far ahead on the audio clock.
-  function playPiano(name, dur = 0.9, velocity = 0.8, delay = 0) {
+  function playPiano(name, dur = 0.9, velocity = 0.8, delay = 0, expressive = false) {
     if (!ok()) return;
     const midi = midiFromName(name); if (midi == null) return;
     ifReady((c) => {
       decodeSamples(c);
       const sm = nearestSample(midi);
       // a few notes above the top recording (C7) are pitched up from it rather than swapped for the synth voice
-      if (sm === null || Math.abs(sm - midi) > 4) { synthPiano(c, name, dur, velocity, delay); return; }
+      if (sm === null || Math.abs(sm - midi) > (expressive ? 6 : 4)) { synthPiano(c, name, expressive.live ? 0.45 : dur, velocity, delay); return; }
       const t = c.currentTime + (delay > 0 ? delay : 0);
       const src = c.createBufferSource();
       src.buffer = sampleBuf[sm];
@@ -162,15 +162,35 @@
       const g = c.createGain();
       const peak = 2.2 * velocity;   // recordings peak ~0.25; match the synth level
       // Let the note ring for its written/pedaled length, then damp smoothly like a felt damper.
-      const hold = Math.max(dur, 0.35);
+      const hold = Math.max(dur, expressive ? 0.045 : 0.35);
+      const tail = expressive ? 0.28 + 0.24 * velocity : 0.68;
+      const damp = end => {
+        g.gain.setValueAtTime(peak, end);
+        g.gain.exponentialRampToValueAtTime(0.0001, end + tail);
+        src.stop(end + tail + 0.04);
+      };
       g.gain.setValueAtTime(peak, t);
-      g.gain.setValueAtTime(peak, t + hold);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + hold + 0.68);
-      src.connect(g);
+      if (expressive && velocity < 0.74) {
+        // Ease the upper partials of quiet strikes without dulling the fundamental.
+        const warmth = c.createBiquadFilter();
+        warmth.type = "highshelf";
+        warmth.frequency.value = Math.max(1400, hzFromMidi(midi) * 1.45);
+        warmth.gain.value = -12 * (0.74 - velocity);
+        src.connect(warmth).connect(g);
+      } else src.connect(g);
       g.connect(masterGain);
       g.connect(convolver);
       src.start(t);
-      src.stop(t + hold + 0.72);
+      damp(t + hold);
+      if (expressive.live) {
+        expressive.release = () => {
+          const end = Math.max(t + 0.085, c.currentTime);
+          if (end >= t + hold) return;
+          g.gain.cancelScheduledValues(end);
+          damp(end);
+        };
+        if (expressive.released) expressive.release();
+      }
     });
   }
 
