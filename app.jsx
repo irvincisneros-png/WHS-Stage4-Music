@@ -15,6 +15,7 @@ function parseHash(hash, lastYear) {
   const parts = h.split("/").filter(Boolean);
   const year = parts[0] === "year7" || parts[0] === "year8" ? parts[0] : lastYear;
   const tail = parts[1] || null;
+  if (tail === "falling") return { year, special: tail, songPath: parts[2] || "" };
   if (tail && SPECIAL_ROUTES.has(tail)) return { year, special: tail, topicId: null, sectionIdx: null };
   // .../year/topicId/s/<index>
   let sectionIdx = null;
@@ -177,6 +178,7 @@ function SignedInApp({ student, tweaks, setTweak }) {
     return (
       <window.FallingNotes
         year={year}
+        songPath={route.songPath}
         onBack={backToYear}
         soundOn={tweaks.sound}
         onEnableSound={() => setTweak("sound", true)}
