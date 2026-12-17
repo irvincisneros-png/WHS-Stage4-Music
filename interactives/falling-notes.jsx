@@ -2380,16 +2380,62 @@
   /* a phone held upright: "full screen" turns the whole app on its side */
   const ROT_MQ = "(orientation: portrait) and (pointer: coarse) and (max-width: 640px)";
 
-  function FallingPlayer({ meta, onChangeSong, stage, setStage, immersive, toggleImmersive, canImmersive, soundOn, onEnableSound }) {
+  function ShareSong({ path, speed, hands, demo, wait }) {
+    const [notice, setNotice] = React.useState(null);
+    React.useEffect(() => {
+      if (!notice?.copied) return;
+      const timer = setTimeout(() => setNotice(null), 2400);
+      return () => clearTimeout(timer);
+    }, [notice]);
+    async function copy() {
+      const options = new URLSearchParams();
+      if (speed !== 1) options.set("speed", Math.round(speed * 100));
+      if (hands !== "B") options.set("hand", hands);
+      if (!demo) options.set("practice", wait ? "wait" : "free");
+      const url = new URL(location.pathname, location.origin);
+      url.hash = path + (options.toString() ? "?" + options : "");
+      try {
+        await navigator.clipboard.writeText(url.href);
+        setNotice({ copied: true });
+      } catch {
+        setNotice({ url: url.href });
+      }
+    }
+    return (
+      <React.Fragment>
+        <button type="button" className="fn-icon-btn fn-share" onClick={copy} aria-label="Share song" title="Share song · Copy link">
+          <Icon n="share" size={18} /><span>Share song</span>
+        </button>
+        {notice && (
+          <div className="fn-toast fn-share-notice" role="status">
+            {notice.copied ? <React.Fragment><Icon n="check" size={16} /> Song link copied</React.Fragment> : (
+              <React.Fragment>
+                <label>Copy song link
+                  <input readOnly autoFocus value={notice.url} onFocus={e => e.target.select()} onClick={e => e.target.select()} />
+                </label>
+                <button type="button" aria-label="Close link" onClick={() => setNotice(null)}><Icon n="close" size={14} /></button>
+              </React.Fragment>
+            )}
+          </div>
+        )}
+      </React.Fragment>
+    );
+  }
+
+  function FallingPlayer({ meta, sharePath, linkOptions, onChangeSong, stage, setStage, immersive, toggleImmersive, canImmersive, soundOn, onEnableSound }) {
     const saved = React.useMemo(readSettings, []);
     const gameRef = React.useRef(null);
     if (!gameRef.current || gameRef.current.meta !== meta) gameRef.current = newGame(meta);
     const g = gameRef.current;
     const totalBars = Math.round(g.totalBeats / g.bpb);
 
-    const [hands, setHands] = React.useState("B");
-    const [wait, setWait] = React.useState(saved.wait !== false);
-    const [speed, setSpeed] = React.useState(1);
+    const hand = linkOptions.get("hand"), practice = linkOptions.get("practice");
+    const percent = Number(linkOptions.get("speed"));
+    const [hands, setHands] = React.useState(hand === "L" || hand === "R" ? hand : "B");
+    const [wait, setWaitState] = React.useState(practice === "wait" || (practice !== "free" && saved.wait !== false));
+    // A shared practice setting applies to this song until the player changes it.
+    const setWait = value => { setWaitState(value); saveSettings({ wait: value }); };
+    const [speed, setSpeed] = React.useState(Number.isInteger(percent) && percent >= SPEED_MIN * 100 && percent <= SPEED_MAX * 100 ? percent / 100 : 1);
     const [metro, setMetro] = React.useState(!!saved.metro);
     const [labels, setLabels] = React.useState(saved.labels !== false);
     const [stave, setStave] = React.useState(saved.staveOn !== false);   // on unless the player turned it off (new key: old saves had it off by default)
@@ -2401,7 +2447,7 @@
     const hands3dRef = React.useRef(null);
     const badgesRef = React.useRef(null);
     const [otherHand, setOtherHand] = React.useState(false);
-    const [demo, setDemo] = React.useState(true);
+    const [demo, setDemo] = React.useState(practice !== "wait" && practice !== "free");
     const [loop, setLoop] = React.useState(false);
     const [loopStart, setLoopStart] = React.useState(1);
     const [loopEnd, setLoopEnd] = React.useState(totalBars);
@@ -2433,7 +2479,7 @@
     }, [hands, wait, speed, metro, labels, staveNames, otherHand, demo, loop, loopStart, loopEnd]);
     React.useEffect(() => {
       detRef.current.setSens(SENS_KEYS[sens]);
-      saveSettings({ sens, wait, metro, labels, staveOn: stave, staveNames, handsOn: showHands, handTone });
+      saveSettings({ sens, metro, labels, staveOn: stave, staveNames, handsOn: showHands, handTone });
     }, [sens, wait, metro, labels, stave, staveNames, showHands, handTone]);
 
     const hooks = React.useMemo(() => ({
@@ -2794,7 +2840,7 @@
         <div className="fn-body" ref={bodyRef}>
           <header className="fn-bar" role="toolbar" aria-label="Song controls">
             <div className="fn-bar-id">
-              <button type="button" className="fn-back" onClick={onChangeSong}><Icon n="back" size={18} /> <span>Songs</span></button>
+              <button type="button" className="fn-back" aria-label="Songs" onClick={onChangeSong}><Icon n="back" size={18} /> <span>Songs</span></button>
               <div className="fn-title">
                 <h2>{g.name}</h2>
                 <span>{sub}</span>
@@ -2805,17 +2851,17 @@
                 <Icon n={snap.playing ? "pause" : "play"} size={22} />
               </button>
               <button type="button" className={"fn-tempo-btn fn-stave-btn fn-demo-btn" + (!demo ? " on" : "")} onClick={() => setDemo(!demo)}
-                aria-pressed={!demo} title={!demo ? "Turn off Practice mode (the app plays the song for you)" : "Practice mode: play along and the app waits for you"}>
+                aria-label="Practice" aria-pressed={!demo} title={!demo ? "Turn off Practice mode (the app plays the song for you)" : "Practice mode: play along and the app waits for you"}>
                 <Icon n="note" size={18} /><span className="fn-stave-lbl">Practice</span>
               </button>
               <button type="button" className="fn-icon-btn" onClick={restart} aria-label="Restart" title="Restart"><Icon n="restart" /></button>
               <TempoControl speed={speed} bpm={g.bpm} onChange={setSpeedClamped} />
               <button type="button" className={"fn-tempo-btn fn-stave-btn" + (stave ? " on" : "")} onClick={() => setStave(!stave)}
-                aria-pressed={stave} title={stave ? "Hide the written music" : "Show the notes as written music"}>
+                aria-label="Stave" aria-pressed={stave} title={stave ? "Hide the written music" : "Show the notes as written music"}>
                 <Icon n="stave" size={18} /><span className="fn-stave-lbl">Stave</span>
               </button>
               <button type="button" className={"fn-tempo-btn fn-stave-btn" + (showHands ? " on" : "")} onClick={() => setShowHands(!showHands)}
-                aria-pressed={showHands} title={showHands ? "Hide the hands" : "Show hands playing along on the keys"}>
+                aria-label="Show hands" aria-pressed={showHands} title={showHands ? "Hide the hands" : "Show hands playing along on the keys"}>
                 <Icon n="hand" size={18} /><span className="fn-stave-lbl">Show hands</span>
               </button>
               <Seg label="Hands" value={hands} onChange={setHands} options={[
@@ -2828,6 +2874,7 @@
               </span>
             </div>
             <div className="fn-bar-end">
+              {sharePath && <ShareSong path={sharePath} speed={speed} hands={hands} demo={demo} wait={wait} />}
               <button type="button" className="fn-icon-btn" onClick={() => setStage(stage === "dark" ? "light" : "dark")}
                 aria-label={stage === "dark" ? "Switch to light look" : "Switch to dark look"} title={stage === "dark" ? "Light look" : "Dark look"}>
                 <Icon n={stage === "dark" ? "sun" : "moon"} />
@@ -2915,7 +2962,7 @@
             {atStart ? (
               <div className="fn-idle">
                 <button type="button" className="fn-start" onClick={() => begin(true)}><Icon n="play" size={18} /> Play</button>
-                <button type="button" className="fn-start ghost" onClick={() => begin(false)}><Icon n="note" size={18} /> Practice (wait for me)</button>
+                <button type="button" className="fn-start ghost" onClick={() => begin(false)}><Icon n="note" size={18} /> {wait ? "Practice (wait for me)" : "Practice (keep time)"}</button>
               </div>
             ) : null}
             {snap.finished && !res && demo ? (
@@ -3297,18 +3344,32 @@
     );
   }
 
-  function FallingNotes({ year, onBack, soundOn, onEnableSound }) {
-    const [meta, setMeta] = React.useState(null);
+  function FallingNotes({ year, songPath = "", onBack, soundOn, onEnableSound }) {
+    const [localSong, setLocalSong] = React.useState(null);
+    const libraryPath = "/" + year + "/falling";
+    const [songKey, queryString] = songPath.split("?");
     const [msg, setMsg] = React.useState("");
     const [filter, setFilter] = React.useState("All");
     const [query, setQuery] = React.useState("");
     const [stage, setStageState] = React.useState(() => (readSettings().stage === "light" ? "light" : "dark"));
     const [immersive, setImmersive] = React.useState(false);
-    const [, bump] = React.useState(0);
     const [view, setView] = React.useState(null);   // a shelf's "See all" page: its id, or null for the shelves
     const [favs, setFavs] = React.useState(() => readKeys("fallingNotes.favs"));
     const fileRef = React.useRef(null), appRef = React.useRef(null);
     const builtIn = React.useMemo(songList, []);
+    const linkedSong = builtIn.find(s => s.key === songKey);
+    const meta = songKey ? linkedSong : localSong;
+    React.useEffect(() => {
+      if (!songKey) return;
+      setLocalSong(null);
+      if (!linkedSong) {
+        setMsg("This song link is unavailable. Choose a song from the library.");
+        location.replace("#" + libraryPath);
+      } else if (window.Students) {
+        window.Students.writeNS("fallingNotes.last", linkedSong.key);
+        pushRecent(linkedSong.key);
+      }
+    }, [linkedSong, songKey, libraryPath]);
     const [mine, setMine] = React.useState([]);
     const [myOk, setMyOk] = React.useState(false);   // this browser can keep songs
     const songs = React.useMemo(() => builtIn.concat(mine), [builtIn, mine]);
@@ -3403,8 +3464,13 @@
     }
 
     function openSong(s) {
+      setMsg("");
+      if (builtIn.includes(s)) {
+        location.hash = libraryPath + "/" + s.key;
+        return;
+      }
       if (s.key !== "custom" && window.Students) { window.Students.writeNS("fallingNotes.last", s.key); pushRecent(s.key); }
-      setMeta(s);
+      setLocalSong(s);
     }
     function openFile(file) {
       setMsg("");
@@ -3475,7 +3541,9 @@
     return (
       <div className={"fn-app" + (immersive ? " immersive" : "")} data-stage={stage} ref={appRef}>
         {meta ? (
-          <FallingPlayer key={meta.key + meta.name} meta={meta} onChangeSong={() => { setMeta(null); bump((n) => n + 1); }}
+          <FallingPlayer key={songPath || meta.key} meta={meta}
+            sharePath={linkedSong ? libraryPath + "/" + meta.key : null} linkOptions={new URLSearchParams(queryString)}
+            onChangeSong={() => { if (linkedSong) location.hash = libraryPath; else setLocalSong(null); }}
             stage={stage} setStage={setStage} immersive={immersive} toggleImmersive={toggleImmersive} canImmersive={canFs || phone}
             soundOn={soundOn !== false} onEnableSound={onEnableSound} />
         ) : (
