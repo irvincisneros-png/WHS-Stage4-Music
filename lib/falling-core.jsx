@@ -40,6 +40,68 @@
     return { events, bpb, bpm: song.bpm || 100, totalBeats: Math.max(1, Math.ceil(total / bpb - 1e-9)) * bpb };
   }
 
+  // Work on the player's copies only. Keep written lengths and scoring intact.
+  function shapePlayback(notes, bpb, style) {
+    const lyrical = style === "lyrical", crisp = style === "crisp";
+    const velocities = notes.map(n => n.strike).filter(Boolean).sort((a, b) => a - b);
+    const median = velocities[Math.floor(velocities.length / 2)] || 80;
+    const varied = new Set(velocities).size > 4;
+    const hasPedal = notes.some(n => n.ring);
+    const nextKey = new Map(), nextHand = {};
+    const both = notes.some(n => n.hand === "R") && notes.some(n => n.hand === "L");
+    const peaks = { R: -Infinity, L: -Infinity }, lows = { R: Infinity, L: Infinity };
+    for (const n of notes) {
+      peaks[n.hand] = Math.max(peaks[n.hand], n.midi);
+      lows[n.hand] = Math.min(lows[n.hand], n.midi);
+    }
+    for (let end = notes.length; end > 0;) {
+      let i = end - 1;
+      const beat = notes[i].start;
+      while (i && beat - notes[i - 1].start < 0.001) i--;
+      const chord = notes.slice(i, end);
+      const melody = Math.max(...chord.map(n => n.midi));
+      const meter = beat % bpb;
+      const accent = meter < 0.02 ? 1.12 : Math.abs(meter - Math.round(meter)) < 0.02 ? 1 : 0.91;
+      // A four-bar rise and release, with less shaping on an expressive MIDI.
+      const arc = Math.sin(Math.PI * (beat % (4 * bpb)) / (4 * bpb));
+      const density = 1 / Math.sqrt(1 + 0.17 * (chord.length - 1));
+      for (const n of chord) {
+        const bass = both && n.hand === "L", top = !bass && n.midi === melody;
+        const contour = (n.midi - lows[n.hand]) / Math.max(1, peaks[n.hand] - lows[n.hand]);
+        const phrase = (0.77 + 0.39 * arc) * accent * (0.88 + 0.24 * contour);
+        const touch = n.strike ? Math.pow(n.strike / median, varied ? 1.65 : 1) : 1;
+        const balance = bass ? 0.66 : top ? 1 : 0.77;
+        const gain = (lyrical ? 0.51 : crisp ? 0.59 : 0.55) * balance * density * touch;
+        n.velocity = Math.min(0.9, Math.max(0.08, gain * Math.pow(phrase, varied ? 0.38 : 1)));
+
+        // Respect authored pedal lifts. Otherwise connect close notes within a
+        // phrase, but leave rests clear and lift early on detached passages.
+        const gap = nextHand[n.hand] - beat;
+        let length = Math.max(n.dur, n.ring || 0);
+        if (!hasPedal && !n.imported) {
+          const connected = gap > 0 && gap <= n.dur * 1.12;
+          length = n.dur * (crisp ? 0.83 : lyrical ? 0.99 : 0.94);
+          if (connected && !crisp) {
+            const extra = Math.min(lyrical ? 0.32 : 0.1, gap * 0.3);
+            length = Math.max(length, Math.min(gap + extra, bpb - meter));
+          }
+        }
+        const next = nextKey.get(n.midi);
+        n.soundBeats = next == null ? length : Math.min(length, (next - beat) * 0.94);
+      }
+      // Unisons share one hammer strike in demo mode, with the longer hold.
+      for (let j = end - 1; j >= i; j--) {
+        const n = notes[j], other = notes[j + 1];
+        if (other && n.start === other.start && n.midi === other.midi) {
+          n.unisonBeats = Math.max(n.soundBeats, other.unisonBeats || other.soundBeats);
+        }
+        nextHand[n.hand] = beat;
+        nextKey.set(n.midi, beat);
+      }
+      end = i;
+    }
+  }
+
   /* hands: "R" | "L" | "B". Notes that start together become one chord. */
   function groupChords(events, hands, eps) {
     eps = eps == null ? 0.05 : eps;
@@ -75,6 +137,7 @@
 
     const tracks = [];       // each: array of {midi, startTick, endTick}
     let tempo = null, tempoTick = Infinity, sig = null;
+    const pedals = new Map();
     const tempos = [];       // every tempo change: [tick, microseconds per beat]
     for (let t = 0; t < ntrks && p + 8 <= d.length; t++) {
       const id = tag(), len = u32();
@@ -104,16 +167,19 @@
           const b = (hi === 0xc0 || hi === 0xd0) ? 0 : u8();
           if (ch === 9) continue; // drums
           const key = ch * 128 + a;
-          if (hi === 0x90 && b > 0) {
+          if (hi === 0xb0 && a === 64) {
+            if (!pedals.has(ch)) pedals.set(ch, []);
+            pedals.get(ch).push({ tick, down: b >= 64 });
+          } else if (hi === 0x90 && b > 0) {
             if (!open.has(key)) open.set(key, []);
-            open.get(key).push(tick);
+            open.get(key).push({ startTick: tick, strike: b, ch });
           } else if (hi === 0x80 || (hi === 0x90 && b === 0)) {
             const q = open.get(key);
-            if (q && q.length) notes.push({ midi: a, startTick: q.shift(), endTick: tick });
+            if (q && q.length) notes.push({ midi: a, ...q.shift(), endTick: tick });
           }
         }
       }
-      open.forEach((q, key) => q.forEach((s) => notes.push({ midi: key % 128, startTick: s, endTick: Math.max(s + ppq / 4, tick) })));
+      open.forEach((q, key) => q.forEach((s) => notes.push({ midi: key % 128, ...s, endTick: Math.max(s.startTick + ppq / 4, tick) })));
       p = end;
       if (notes.length) tracks.push(notes);
     }
@@ -138,7 +204,25 @@
       };
     }
     const events = [];
-    const push = (n, hand) => { const st = beatOf(n.startTick); events.push({ midi: n.midi, start: st, dur: Math.max(0.05, beatOf(n.endTick) - st), hand }); };
+    // MIDI CC64 applies to a channel, even when stored on another track.
+    for (const marks of pedals.values()) marks.sort((a, b) => a.tick - b.tick);
+    const push = (n, hand) => {
+      const start = beatOf(n.startTick), dur = Math.max(0.05, beatOf(n.endTick) - start);
+      const marks = pedals.get(n.ch);
+      let ring = 0;
+      if (marks) {
+        let lo = 0, hi = marks.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (marks[mid].tick <= n.endTick) lo = mid + 1; else hi = mid;
+        }
+        if (lo && marks[lo - 1].down) {
+          while (lo < marks.length && marks[lo].down) lo++;
+          if (lo < marks.length) ring = beatOf(marks[lo].tick) - start;
+        }
+      }
+      events.push({ midi: n.midi, start, dur, hand, strike: n.strike, ring, imported: true });
+    };
     if (tracks.length === 2) {
       tracks[0].forEach((n) => push(n, "R"));
       tracks[1].forEach((n) => push(n, "L"));
@@ -359,7 +443,7 @@
 
   window.FallingCore = {
     nameToMidi, midiToName, midiToLetter, hz, hzToMidiFloat, HI_BELOW,
-    songToEvents, groupChords, parseMidi,
+    songToEvents, groupChords, parseMidi, shapePlayback,
     SENS, dbToMag, noiseFloor, scoreNote, scoreNotes, Detector, yinPitch, rms, starsFor,
   };
 })();
