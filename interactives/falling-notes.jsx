@@ -1211,8 +1211,7 @@
   /* ------------------------------------------------------------ hands (an optional guide over the keyboard)
      Two drawn hands play along. Each glides to where its next notes are, and the
      finger that plays a note presses the key and shows its finger number. The
-     fingering comes from where the hand sits (one finger over each white key),
-     so it is a simple guide, not a teacher's fingering. */
+     fingering is a suggested route through the music. */
   const SKIN = [ // swatch colours for the skin-tone choice (the 3D hands use matching tones)
     ["#f7dcc8", "#f1c7ab", "#b97f61"],
     ["#ecc39c", "#d9a077", "#9c6743"],
@@ -1229,134 +1228,167 @@
     return lo;
   }
 
-  /* the notes one hand is playing or about to play: their key centres, and the keys held down now */
-  function handPlan(g, geo, hand) {
-    const notes = g.notes, beat = g.beat, keys = geo.keys, xs = [], press = [];
-    const at = (n) => keys[n.midi].x + keys[n.midi].w / 2;
-    for (let i = firstFrom(notes, beat - 8 * g.bpb); i < notes.length; i++) {
-      const n = notes[i];
-      if (n.start > beat + 0.6) break;
-      if (n.hand !== hand || !keys[n.midi] || n.start + n.dur <= beat) continue;
-      xs.push(at(n));
-      if (n.start <= beat + 0.02) press.push(n.midi);
+  // Plan in white-key widths, once per song and keyboard layout. Finger slots
+  // always run left to right, including on the mirrored left hand.
+  function planFingering(g, geo, hd) {
+    const slots = hd === "R" ? [-2.85, -1.12, 0, 1, 2] : [-2, -1, 0, 1.12, 2.85];
+    const thumb = hd === "R" ? 0 : 4;
+    const at = n => (geo.keys[n.midi].x + geo.keys[n.midi].w / 2) / geo.kw;
+    const groups = [];
+    for (const n of g.notes) {
+      if (n.hand !== hd || !geo.keys[n.midi]) continue;
+      const last = groups[groups.length - 1];
+      if (!last || n.start - last.start > 0.015) groups.push({ start: n.start, notes: [n] });
+      else last.notes.push(n);
     }
-    if (!xs.length) { // nothing now: get ready over the next notes, if they come within two bars
-      for (let i = firstFrom(notes, beat); i < notes.length; i++) {
-        const n = notes[i];
-        if (n.start > beat + 2 * g.bpb) break;
-        if (n.hand !== hand || !keys[n.midi]) continue;
-        if (xs.length && n.start > notes[i - 1].start + 0.05) break;
-        xs.push(at(n));
+    // Dynamic programming keeps the least expensive path to each pose.
+    // A held note should keep its finger even when the other notes change.
+    let previous = [], held = [];
+    for (const group of groups) {
+      const beat = group.start;
+      const notes = group.notes.slice().sort((a, b) => at(a) - at(b));
+      // Prefer the new attack over a previous hold when the pianist has to
+      // release a key to move. This only affects the guide, never the audio.
+      for (const n of held) {
+        if (!n || n.start + n.dur <= beat + 0.001 || notes.length >= 5 || notes.some(q => q.midi === n.midi)) continue;
+        if (Math.max(at(n), at(notes[notes.length - 1])) - Math.min(at(n), at(notes[0])) > 7.25) continue;
+        notes.push(n); notes.sort((a, b) => at(a) - at(b));
       }
+      if (notes.length > 5) notes.splice(4, notes.length - 5);
+      held = notes;
+      const poses = [];
+      // Ascending slots guarantee that fingers never cross in a chord.
+      for (let mask = 1; mask < 32; mask++) {
+        const ids = [];
+        for (let i = 0; i < 5; i++) if (mask & (1 << i)) ids.push(i);
+        if (ids.length !== notes.length) continue;
+        const offsets = notes.map((n, j) => at(n) - slots[ids[j]]);
+        let mid = offsets.reduce((a, b) => a + b, 0) / offsets.length;
+        // The thumb opens farther than the little finger on an octave.
+        if (ids.includes(thumb) && ids.includes(4 - thumb)) {
+          const span = at(notes[notes.length - 1]) - at(notes[0]);
+          mid += (hd === "R" ? 1 : -1) * Math.max(0, span - 5) * 0.14;
+        }
+        // Bound the wrist by the outside keys. A thumb can open farther
+        // from the middle knuckle than a little finger.
+        const low = at(notes[notes.length - 1]) - (hd === "R" ? 3.02 : 4.02);
+        const high = at(notes[0]) + (hd === "R" ? 4.02 : 3.02);
+        mid = low <= high ? Math.max(low, Math.min(high, mid)) : (low + high) / 2;
+        let cost = 0;
+        const fingers = Array(5).fill(null);
+        notes.forEach((n, j) => {
+          const i = ids[j];
+          fingers[i] = n;
+          cost += (offsets[j] - mid) ** 2 * (i === thumb ? 0.6 : 1.5);
+          const reach = i === thumb ? 1.15 : (i === 0 || i === 4) ? 0.76 : 0.52;
+          cost += 36 * Math.max(0, Math.abs(offsets[j] - mid) - reach) ** 2;
+          if (geo.keys[n.midi].black && i === thumb) cost += 1.6;
+          if (notes.length === 1) cost += 0.14 * (i - 2) ** 2;
+          if (j) {
+            const gap = at(n) - at(notes[j - 1]), natural = slots[i] - slots[ids[j - 1]];
+            cost += 1.6 * (gap - natural) ** 2;
+          }
+        });
+        let best = null, pathCost = Infinity;
+        for (const prior of previous) {
+          const distance = mid - prior.mid;
+          let score = prior.cost + Math.min(28, distance * distance) / Math.max(0.6, beat - prior.start);
+          for (const i of ids) {
+            const old = prior.fingers.indexOf(fingers[i]);
+            if (old >= 0 && old !== i) score += 55;
+          }
+          if (score < pathCost) { best = prior; pathCost = score; }
+        }
+        poses.push({ mid, fingers, start: beat, cost: cost + (best ? pathCost : 0), prior: best });
+      }
+      previous = poses;
     }
-    return { xs, press };
+    let choice = previous.reduce((best, p) => !best || p.cost < best.cost ? p : best, null);
+    for (let j = groups.length - 1; j >= 0; j--) {
+      groups[j].mid = choice.mid;
+      groups[j].fingers = choice.fingers;
+      choice = choice.prior;
+    }
+    const assigned = new Map();
+    for (const group of groups) {
+      // If a sustained voice no longer fits the hand, lift it rather than
+      // transferring it to a different finger and showing a second attack.
+      group.fingers.forEach((n, i) => {
+        if (!n) return;
+        if (group.notes.includes(n)) assigned.set(n, i);
+        else if (assigned.get(n) !== i) { group.fingers[i] = null; assigned.delete(n); }
+      });
+      const tips = slots.map((x, i) => group.fingers[i] ? at(group.fingers[i]) : group.mid + x);
+      // Place free fingers between the sounding ones, with a relaxed outer curl.
+      const anchors = tips.map((_, i) => i).filter(i => group.fingers[i]);
+      for (let i = 0; i < 5; i++) {
+        if (group.fingers[i]) continue;
+        const left = anchors.filter(j => j < i).pop(), right = anchors.find(j => j > i);
+        if (left != null && right != null) {
+          const t = (slots[i] - slots[left]) / (slots[right] - slots[left]);
+          tips[i] = tips[left] + t * (tips[right] - tips[left]);
+        } else if (left != null) tips[i] = Math.max(tips[i], tips[i - 1] + 0.68);
+      }
+      for (let i = anchors[0] - 1; i >= 0; i--) tips[i] = Math.min(tips[i], tips[i + 1] - 0.68);
+      group.tips = tips;
+      group.end = Math.max(...group.fingers.filter(Boolean).map(n => n.start + n.dur));
+    }
+    return groups;
   }
 
-  /* move both hands and their fingers on by dt seconds (critically damped spring glides + sensible fingering) */
   function stepHands(g, geo, dt) {
-    const st = g.handSt || (g.handSt = {}), kw = geo.kw, keys = geo.keys;
-    const stepDt = Math.min(0.05, Math.max(0.001, dt));
-    const ease = (rate) => 1 - Math.exp(-stepDt * rate);
-    // Critically damped spring step: smooth ease-in/ease-out, zero overshoot, zero jitter
-    const spring = (val, vel, target, omega) => {
-      const f = 1 + 2 * stepDt * omega;
-      const oo = omega * omega, hoo = stepDt * oo, hhoo = stepDt * hoo;
-      const detInv = 1 / (f + hhoo);
-      const nVal = (f * val + stepDt * vel + hhoo * target) * detInv;
-      const nVel = (vel + hoo * (target - val)) * detInv;
-      return [nVal, nVel];
-    };
-
-    const plans = { L: handPlan(g, geo, "L"), R: handPlan(g, geo, "R") };
-    ["L", "R"].forEach((hd) => {
-      const s = st[hd] || (st[hd] = {
-        x0: 0, vx: 0, sp: kw, vsp: 0, tx: 0, tsp: kw, drop: 1, on: false,
-        f: [0, 1, 2, 3, 4].map(() => ({ dx: 0, pr: 0, bl: 0, m: null, held: null })),
-      });
-      if (s.kw !== kw) { s.kw = kw; s.on = false; s.drop = 1; s.vx = 0; s.vsp = 0; }
-      const p = plans[hd];
-      if (p.xs.length) {
-        const lo = Math.min.apply(null, p.xs), hi = Math.max.apply(null, p.xs);
-        const tsp = Math.max(kw * 0.96, Math.min(kw * 1.55, (hi - lo) / 4)), slack = kw * 0.35;
-        const fresh = !s.on || s.drop > 0.85;
-        let tx = fresh ? (lo + hi) / 2 - 2 * tsp : s.tx;
-        if (lo < tx - slack) tx = lo;
-        if (hi > tx + 4 * tsp + slack) tx = hi - 4 * tsp;
-        tx = Math.max(kw * 0.5, Math.min(geo.W - kw * 0.5 - 4 * tsp, tx));
-        s.tx = tx; s.tsp = tsp;
-        if (fresh) { s.x0 = tx; s.sp = tsp; s.vx = 0; s.vsp = 0; }
-        s.on = true;
+    const st = g.handSt || (g.handSt = {}), kw = geo.kw;
+    const beat = g.beat, bps = bpsOf(g);
+    for (const hd of ["L", "R"]) {
+      let s = st[hd];
+      if (!s || s.kw !== kw || s.low !== geo.a) {
+        s = st[hd] = { kw, low: geo.a, plan: planFingering(g, geo, hd), x0: 0, sp: kw, on: false, drop: 1,
+          f: Array.from({ length: 5 }, () => ({ dx: 0, pr: 0, bl: 0, m: null })) };
       }
-    });
-
-    // Gentle separation guard when both hands are active so 3D thumbs don't clip into each other
-    if (st.L && st.R && st.L.on && st.R.on && plans.L.xs.length && plans.R.xs.length) {
-      const lHi = Math.max.apply(null, plans.L.xs), rLo = Math.min.apply(null, plans.R.xs);
-      const minGap = kw * 0.85;
-      if (rLo - lHi >= minGap) {
-        const overlap = (st.L.tx + 4 * st.L.tsp + minGap * 0.5) - st.R.tx;
-        if (overlap > 0) {
-          st.L.tx = Math.max(kw * 0.5, st.L.tx - overlap * 0.5);
-          st.R.tx = Math.min(geo.W - kw * 0.5 - 4 * st.R.tsp, st.R.tx + overlap * 0.5);
-        }
+      const j = firstFrom(s.plan, beat + 1e-6);
+      const cur = s.plan[j - 1], next = s.plan[j];
+      const active = cur && cur.end > beat;
+      const pose = active ? cur : next && next.start - beat <= 2 * g.bpb ? next : null;
+      const snap = !s.on || beat < s.beat || Math.abs(beat - s.beat) > 0.6;
+      s.beat = beat;
+      const ease = rate => snap ? 1 : 1 - Math.exp(-Math.min(dt, 0.08) * rate);
+      s.drop += ((pose ? 0 : 1) - s.drop) * ease(pose ? 10 : 3);
+      if (!pose) {
+        s.f.forEach(f => { f.pr *= 1 - ease(32); f.m = null; });
+        if (s.drop > 0.995) s.on = false;
+        continue;
       }
-    }
-
-    ["L", "R"].forEach((hd) => {
-      const s = st[hd], p = plans[hd];
-      const idle = !p.xs.length;
-      s.drop += ((idle ? 1 : 0) - s.drop) * ease(idle ? 2.4 : 8.5);
-      const [nx, nvx] = spring(s.x0, s.vx || 0, s.tx, 11.5);
-      const [nsp, nvsp] = spring(s.sp, s.vsp || 0, s.tsp, 9.0);
-      s.x0 = nx; s.vx = nvx; s.sp = nsp; s.vsp = nvsp;
-
-      // Sticky + sensible fingering: keep already-held notes on the same finger, avoid thumb on black keys when possible
-      const taken = [null, null, null, null, null];
-      const thumbIdx = hd === "R" ? 0 : 4;
-      const pressList = p.press.slice().sort((a, b) => a - b);
-      const remaining = [];
-      // Pass 1: preserve finger assignment for notes already being held
-      pressList.forEach((m) => {
-        const prevIdx = s.f.findIndex((f) => f.held === m);
-        if (prevIdx >= 0 && taken[prevIdx] == null) {
-          const kx = keys[m].x + keys[m].w / 2;
-          if (Math.abs(kx - (s.tx + prevIdx * s.tsp)) < kw * 2.1) {
-            taken[prevIdx] = m;
-            return;
-          }
-        }
-        remaining.push(m);
-      });
-      // Pass 2: assign newly pressed notes to nearest free finger, avoiding thumb on isolated black keys
-      remaining.forEach((m) => {
-        const k = keys[m];
-        let i = Math.max(0, Math.min(4, Math.round((k.x + k.w / 2 - s.tx) / s.tsp)));
-        if (k.black && i === thumbIdx && pressList.length <= 2) {
-          const alt = hd === "R" ? 1 : 3;
-          if (taken[alt] == null) i = alt;
-        }
-        if (taken[i] != null) {
-          let j = -1;
-          for (let d = 1; d < 5 && j < 0; d++) {
-            if (i + d < 5 && taken[i + d] == null) j = i + d;
-            else if (i - d >= 0 && taken[i - d] == null) j = i - d;
-          }
-          if (j < 0) return;
-          i = j;
-        }
-        taken[i] = m;
-      });
-
+      s.on = true;
+      // Prepare early for a jump, but leave held fingertips anchored.
+      const preparation = active && next ? Math.min(0.2 * bps, (next.start - cur.start) * 0.65) : 0;
+      const lead = preparation > 0 && !g.waiting ? Math.max(0, 1 - (next.start - beat) / preparation) : 0;
+      const travel = lead * lead * (3 - 2 * lead);
+      const delta = next ? next.mid - pose.mid : 0;
+      const leap = Math.abs(delta) > 3.5;
+      const shift = (leap ? delta : Math.max(-0.5, Math.min(0.5, delta))) * travel;
+      const x = kw * (pose.mid + shift - 2);
+      s.x0 += (x - s.x0) * ease(32);
       s.f.forEach((f, i) => {
-        const m = taken[i], k = m != null ? keys[m] : null;
-        const tdx = k ? k.x + k.w / 2 - (s.x0 + i * s.sp) : 0;
-        f.dx += (tdx - f.dx) * ease(20);
-        f.pr += ((k ? 1 : 0) - f.pr) * ease(k ? 30 : 18);
-        f.bl += ((k && k.black ? 1 : 0) - f.bl) * ease(18);
-        f.held = m;
-        if (k) f.m = m;
+        const n = pose.fingers[i], down = active && n && n.start + n.dur > beat && !(leap && travel > 0.08);
+        let tip = pose.tips[i];
+        if (next && !down) {
+          tip += (next.tips[i] - tip) * travel;
+          if (!leap) for (let j = i + 1; j < 5; j++) {
+            const other = pose.fingers[j];
+            if (other && other.start + other.dur > beat) tip = Math.min(tip, pose.tips[j] - (j - i) * 0.38);
+          }
+        }
+        // Do not steer a hovering finger through a neighbouring held key.
+        if (i > 0) tip = Math.max(tip, s.f[i - 1].tip + 0.38);
+        f.tip = tip;
+        const target = tip * kw - (s.x0 + i * kw);
+        f.dx += (target - f.dx) * ease(44);
+        f.pr += ((down ? 1 : 0) - f.pr) * ease(down ? 40 : 32);
+        f.bl += ((n && geo.keys[n.midi].black ? 1 : 0) - f.bl) * ease(25);
+        if (down) f.m = n.midi;
+        else if (f.pr < 0.45) f.m = null;
       });
-    });
+    }
   }
 
   /* Glossy grand-piano keybed under the keyboard, with subtle live reflection of active keys */

@@ -428,17 +428,17 @@
     const h = {
       hd, model, orient, arch, root, bones, restNames, restP, restQ, chains, B, mesh, depthMesh, mat, span,
       shadowGroup, palmShadow, tipShadows,
-      curl: 1, side: 1, sideT: 1, wp,
+      curl: 1, wp,
       _q: new T.Quaternion(), _q2: new T.Quaternion(), _aq: new T.Quaternion(), _qw: new T.Quaternion(),
       _qa: new T.Quaternion(), _ax: new T.Vector3(), _d: new T.Vector3(), _p: new T.Vector3(),
       _v0: new T.Vector3(), _v1: new T.Vector3(), _have: new T.Vector3(), _want: new T.Vector3(),
-      _sway: [0, 0, 0, 0, 0], _xs: [0, 0, 0, 0, 0],
+      _xs: [0, 0, 0, 0, 0],
       _zeroF: [{ pr: 0, bl: 0 }, { pr: 0, bl: 0 }, { pr: 0, bl: 0 }, { pr: 0, bl: 0 }, { pr: 0, bl: 0 }],
       midRest: new T.Vector3(),
     };
 
     calibrate(h);
-    pose(h, h._zeroF, null);
+    pose(h, h._zeroF);
     root.position.set(0, 0, 0);
     root.scale.setScalar(1);
     root.updateMatrixWorld(true);
@@ -455,17 +455,12 @@
     }
   }
 
-  function bend(h, fname, k, curl, sway, thumb) {
+  function bend(h, fname, k, curl) {
     const chain = h.chains[fname];
     const j = chain[k];
     if (!j) return;
     const q = h._q, q2 = h._q2, ax = h._ax, d = h._d, p = h._p;
     q.identity();
-    if (sway) {
-      ax.set(0, 1, 0).applyQuaternion(j.quaternion);
-      q2.setFromAxisAngle(ax, sway * (thumb ? h.sideT : h.side));
-      q.premultiply(q2);
-    }
     if (curl) {
       ax.set(1, 0, 0).applyQuaternion(j.quaternion);
       q2.setFromAxisAngle(ax, curl * h.curl);
@@ -501,25 +496,16 @@
 
   function calibrate(h) {
     const tip = h.B("index-finger", "tip");
-    const p0 = new T.Vector3(), p1 = new T.Vector3(), p2 = new T.Vector3(), t0 = new T.Vector3(), t1 = new T.Vector3();
+    const p0 = new T.Vector3(), p1 = new T.Vector3();
     resetPose(h); h.root.updateMatrixWorld(true);
     h.wp(tip, p0);
-    bend(h, "index-finger", 1, 0.5, 0, false); h.root.updateMatrixWorld(true);
+    bend(h, "index-finger", 1, 0.5); h.root.updateMatrixWorld(true);
     h.wp(tip, p1);
     h.curl *= p1.z < p0.z ? 1 : -1;
-    resetPose(h); bend(h, "index-finger", 1, 0, 0.2, false); h.root.updateMatrixWorld(true);
-    h.wp(tip, p2);
-    h.side *= p2.x > p0.x ? 1 : -1;
-    const tt = h.B("thumb", "tip");
-    resetPose(h); h.root.updateMatrixWorld(true);
-    h.wp(tt, t0);
-    bend(h, "thumb", 0, 0, 0.2, true); h.root.updateMatrixWorld(true);
-    h.wp(tt, t1);
-    h.sideT *= t1.x > t0.x ? 1 : -1;
     resetPose(h); h.root.updateMatrixWorld(true);
   }
 
-  function pose(h, fingers, sway) {
+  function pose(h, fingers) {
     resetPose(h);
     const order = h.hd === "R" ? FINGERS : FINGERS_L;
     for (let i = 0; i < 5; i++) {
@@ -542,57 +528,70 @@
           a += pr * (n === 0 ? 0.22 : 0.14);
         } else {
           if (n === 0) {
-            a += pr * 0.38 - lift - bl * 0.08;
+            a += pr * 0.18 - lift - bl * 0.08;
           } else if (n === 1) {
-            a += -pr * 0.11 - bl * 0.16;
+            a += 0.40 - pr * 0.24 - bl * 0.15;
           } else {
-            a += pr * 0.06 - bl * 0.04;
+            a += 0.16 - pr * 0.08 - bl * 0.04;
           }
         }
-        bend(h, fname, k, a, n === 0 && sway ? sway[i] : 0, thumb);
+        bend(h, fname, k, a);
       }
     }
   }
 
-  function aim(h, s, xs, thumbWorldY, u, shadowScale, topClipY) {
+  function aim(h, s, xs, u, shadowScale, topClipY, hitY, kbH) {
     const order = h.hd === "R" ? FINGERS : FINGERS_L;
-    const sway = h._sway;
-    pose(h, s.f, null);
+    pose(h, s.f);
     h.root.updateMatrixWorld(true);
-
     const vBase = h._v0, vTip = h._v1;
-    for (let i = 0; i < 5; i++) {
-      const fname = order[i], thumb = fname === "thumb";
-      const ch = h.chains[fname];
-      h.wp(ch[thumb ? 0 : 1], vBase);
-      h.wp(ch[ch.length - 1], vTip);
-      const len = Math.max(1, Math.hypot(vTip.x - vBase.x, vTip.y - vBase.y));
-      const ratio = Math.max(-0.92, Math.min(0.92, (xs[i] - vTip.x) / len));
-      sway[i] = Math.max(-0.55, Math.min(0.55, Math.asin(ratio)));
-    }
-
-    pose(h, s.f, sway);
-    h.root.updateMatrixWorld(true);
-
-    // Thumb: swing cleanly onto the front edge of the white keys, dropping down when pressing
-    const ti = h.hd === "R" ? 0 : 4;
-    const tPr = s.f[ti].pr || 0;
-    const tBl = s.f[ti].bl || 0;
-    h.wp(h.chains.thumb[0], vBase);
-    h.wp(h.chains.thumb[3], vTip);
-
-    const have = h._have.copy(vTip).sub(vBase).normalize();
-    const out = (h.hd === "R" ? -1 : 1) * 0.22 * u * (1 - 0.85 * tPr);
-    const targetZ = (0.38 - 0.33 * tPr + 0.24 * tBl) * u;
-    const targetY = thumbWorldY + tBl * (0.55 * u) / COS_T;
-    const want = h._want.set(xs[ti] + out - vBase.x, targetY - vBase.y, targetZ - vBase.z).normalize();
-
     const arm = h.bones.Armature || h.model;
     arm.getWorldQuaternion(h._aq);
-    h._qw.setFromUnitVectors(have, want);
-    h._qa.copy(h._aq).invert().multiply(h._qw).multiply(h._aq);
-    turnChain(h, "thumb", 0, h._qa);
+
+    // Aim from the knuckle in world space. Rotate the whole curved chain
+    // rigidly, preserving bone lengths and keeping the fingertip above the key.
+    const direction = h.hd === "R" ? 1 : -1;
+    for (let i = 0; i < 5; i++) {
+      const name = order[i], thumb = name === "thumb", ch = h.chains[name];
+      const joint = thumb ? 0 : 1;
+      h.wp(ch[joint], vBase);
+      h.wp(ch[ch.length - 1], vTip);
+      const have = h._have.copy(vTip).sub(vBase);
+      const length = have.length();
+      have.normalize();
+      const { pr, bl } = s.f[i];
+      const z = u * (0.23 + 0.36 * bl + (1 - pr) * 0.53);
+      const dz = Math.max(-length * 0.84, Math.min(length * 0.25, z - vBase.z));
+      const reach = Math.sqrt(length * length - dz * dz);
+      const outer = name === "pinky-finger" || name === "index-finger";
+      const maxSide = (thumb ? 0.77 : outer ? 0.59 : 0.37) * reach;
+      let dx = xs[i] - vBase.x;
+      if (thumb) dx -= direction * (1 - pr) * 0.16 * u;
+      dx = Math.max(-maxSide, Math.min(maxSide, dx));
+      const want = h._want.set(dx, Math.sqrt(reach * reach - dx * dx), dz).normalize();
+      h._qw.setFromUnitVectors(have, want);
+      h._qa.copy(h._aq).invert().multiply(h._qw).multiply(h._aq);
+      turnChain(h, name, joint, h._qa);
+    }
     h.root.updateMatrixWorld(true);
+
+    // Follow the shortest active finger up the keyboard, especially on
+    // black keys. Measure the projected tip rather than assuming equal lengths.
+    let advance = 0, clearance = kbH * 0.4;
+    for (let i = 0; i < 5; i++) {
+      const f = s.f[i];
+
+      const chain = h.chains[order[i]];
+      h.wp(chain[chain.length - 1], vTip);
+      const y = -vTip.y * COS_T - vTip.z * SIN_T;
+      clearance = Math.min(clearance, y - hitY - u * 0.32);
+      const limit = hitY + kbH * (0.91 - 0.36 * f.bl);
+      advance = Math.max(advance, (y - limit) * f.pr);
+    }
+    if (advance > 0) {
+      h.root.position.y += Math.min(advance, Math.max(0, clearance)) / COS_T;
+      h.root.updateMatrixWorld(true);
+    }
 
     // Position analytical contact shadows directly beneath each fingertip & palm on Z = 0
     const fade = Math.max(0, 1 - s.drop * 1.4);
@@ -721,17 +720,17 @@
         rollBias += (i - 2) * f.pr;
       }
 
-      const scale = (u * 0.98) / h.span;
+      const scale = (u * 1.04) / h.span;
       h.root.scale.setScalar(scale);
 
       // Natural pianist bridge + subtle forearm roll toward the active finger
       h.arch.rotation.set(-0.14 - 0.04 * maxPr + 0.05 * blackReach, -rollBias * 0.045, 0);
 
       // Middle fingertip sits higher over the keys (like Pianote/TikTok reference), glides up onto black keys
-      const tipScreenY = hitY + geo.kbH * 0.58 - blackReach * geo.kbH * 0.22;
+      const tipScreenY = hitY + geo.kbH * 0.61 - blackReach * geo.kbH * 0.26;
       const yo = s.drop * (fullH - tipScreenY) * 0.95;
       const worldTipY = -(tipScreenY + yo) / COS_T;
-      const tipWorldZ = u * (0.35 - 0.08 * maxPr + 0.22 * blackReach);
+      const tipWorldZ = u * (0.04 - 0.06 * maxPr + 0.22 * blackReach);
 
       const midX = s.x0 + 2 * s.sp;
       h.root.position.set(
@@ -743,8 +742,7 @@
       for (let i = 0; i < 5; i++) {
         h._xs[i] = s.x0 + i * s.sp + s.f[i].dx;
       }
-      const thumbScreenY = Math.min(hitY + geo.kbH * 0.88, tipScreenY + geo.kbH * 0.23) + yo;
-      aim(h, s, h._xs, -thumbScreenY / COS_T, u, shadowScale, topClipY);
+      aim(h, s, h._xs, u, shadowScale, topClipY, hitY + yo, geo.kbH);
     }
 
     const any = v.hands.L.root.visible || v.hands.R.root.visible;
