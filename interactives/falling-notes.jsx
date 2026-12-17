@@ -39,8 +39,8 @@
       const s = packed[k], m = s.m;
       out.push({
         key: k, name: s.name, tag: s.tag, level: s.level || "Hard", song: { note: s.note },
-        // m.tm: the song's own tempo changes, [[beat, bpm], ...]. A 5th number on a note is how long it rings with the pedal down.
-        model: { bpb: m.b, bpm: m.p, totalBeats: m.t, sig: m.s || null, tempo: m.tm || null, events: m.e.map((e) => ({ midi: e[0], start: e[1], dur: e[2], hand: e[3] ? "L" : "R", ring: e[4] || 0 })) },
+        // m.tm: the song's own tempo changes, [[beat, bpm], ...]. m.k: optional key changes, [[beat, fifths], ...]. A 5th number on a note is how long it rings with the pedal down.
+        model: { bpb: m.b, bpm: m.p, totalBeats: m.t, sig: m.s || null, tempo: m.tm || null, keys: m.k || null, events: m.e.map((e) => ({ midi: e[0], start: e[1], dur: e[2], hand: e[3] ? "L" : "R", ring: e[4] || 0 })) },
       });
     });
     // dev scale test: ?testmany=1 lists every song ten times (suffixed keys and names) to check a 200+ song library
@@ -157,7 +157,7 @@
     notes.sort((a, b) => a.start - b.start || a.midi - b.midi);
     const g = {
       meta, key: meta.key, name: meta.name, bpm: model.bpm, bpb: model.bpb,
-      totalBeats: model.totalBeats, notes, sig: model.sig || null, tempo: model.tempo || null,
+      totalBeats: model.totalBeats, notes, sig: model.sig || null, tempo: model.tempo || null, keys: model.keys || null,
       opts: { hands: "B", wait: true, speed: 1, metro: false, labels: true, otherHand: false, demo: true, loop: false, loopStart: 1, loopEnd: model.totalBeats / model.bpb },
       flash: {}, tap: {}, geo: null,
     };
@@ -1005,7 +1005,7 @@
       if (missed && scored) { c.strokeStyle = hnd.flat; c.setLineDash([3, 3]); c.lineWidth = 1.5; rr(c, x, y0, w, h, r); c.stroke(); c.setLineDash([]); }
       // clean bare note name centered near the bottom of the bar
       if (labelsOn && h >= 18 && w >= 8) {
-        const lab = n._lab || (n._lab = nameIn(g, n.midi));
+        const lab = n._lab || (n._lab = nameIn(g, n.midi, false, n.start));
         const fs = w < 17
           ? Math.max(8, Math.min(11, Math.floor(lab.length > 1 ? w * 0.72 : w * 0.82)))
           : Math.max(10, Math.min(12.5, Math.floor(w * 0.42)));
@@ -1470,14 +1470,35 @@
   }
   const ledgerCount = (p, st) => (p > STAFF_BOT[st] + 8 ? Math.floor((p - STAFF_BOT[st] - 8) / 2) : p < STAFF_BOT[st] ? Math.floor((STAFF_BOT[st] - p) / 2) : 0);
 
+  function keyAlts(k) {
+    const alt = new Array(7).fill(0);
+    (k > 0 ? SHARP_ORDER : FLAT_ORDER).slice(0, Math.min(7, Math.abs(k))).forEach((L) => { alt[L] = k > 0 ? 1 : -1; });
+    return alt;
+  }
+  function keyMapOf(g) {
+    if (g._keys) return g._keys;
+    const raw = Array.isArray(g.keys) && g.keys.length
+      ? g.keys.map(([b, k]) => [b, Math.max(-7, Math.min(7, Math.round(k)))]).sort((a, b) => a[0] - b[0])
+      : [[0, guessKey(g.notes)]];
+    if (raw[0][0] > 1e-6) raw.unshift([0, guessKey(g.notes)]);
+    const out = [];
+    raw.forEach(([beat, k]) => {
+      if (out.length && out[out.length - 1].k === k) return;
+      out.push({ beat, k, alt: keyAlts(k) });
+    });
+    return (g._keys = out);
+  }
+  function keyAt(keys, beat) {
+    let cur = keys[0];
+    for (let i = 1; i < keys.length; i++) if (keys[i].beat <= beat + 1e-6) cur = keys[i]; else break;
+    return cur;
+  }
+
   /* a note's name in the song's key, so the bars, the prompts and the stave agree
      (in a flat key the black note below E is Eb, not D#) */
-  function nameIn(g, midi, withOctave) {
-    if (g.keyK === undefined) {
-      g.keyK = guessKey(g.notes); g.keyAlt = new Array(7).fill(0);
-      (g.keyK > 0 ? SHARP_ORDER : FLAT_ORDER).slice(0, Math.abs(g.keyK)).forEach((L) => { g.keyAlt[L] = g.keyK > 0 ? 1 : -1; });
-    }
-    const sp = spell(midi, g.keyAlt, g.keyK), L = ((sp.step % 7) + 7) % 7;
+  function nameIn(g, midi, withOctave, beat) {
+    const kf = keyAt(keyMapOf(g), beat == null ? (g.beat || 0) : beat);
+    const sp = spell(midi, kf.alt, kf.k), L = ((sp.step % 7) + 7) % 7;
     return "CDEFGAB"[L] + (sp.alt > 0 ? "#" : sp.alt < 0 ? "b" : "") + (withOctave ? Math.floor(sp.step / 7) : "");
   }
 
@@ -1486,8 +1507,9 @@
     const notes = g.notes, bpb = g.bpb;
     const sig = g.sig || [bpb, 4];
     const q = bpb / ((sig[0] * 4) / sig[1]); // the song's beats per crotchet: 1 as a rule, 2 when it counts in quavers
-    const k = guessKey(notes), keyAlt = new Array(7).fill(0);
-    (k > 0 ? SHARP_ORDER : FLAT_ORDER).slice(0, Math.abs(k)).forEach((L) => { keyAlt[L] = k > 0 ? 1 : -1; });
+    const keys = keyMapOf(g), k = keys[0].k;
+    // Legacy arrangements use one staff voice and their original duration rounding.
+    const mapped = !!g.keys?.length;
     const hasR = notes.some((n) => n.hand === "R"), hasL = notes.some((n) => n.hand === "L");
     const mode = hasR && hasL ? "both" : hasL ? "bass" : "treble";
     // when a key was let go a little early, the next note in the same hand tells us the written length
@@ -1497,36 +1519,63 @@
       let j = 0;
       for (let i = 0; i < hs.length; i++) { while (j < hs.length && hs[j].start <= hs[i].start + 0.03) j++; if (j < hs.length) nextStart.set(hs[i], hs[j].start); }
     });
-    const inBar = {}, groups = new Map(), items = [];
+    const inBar = {}, groups = new Map(), items = [], ties = [];
     let minBeats = 4 * q;
-    notes.forEach((n) => {
-      const sp = spell(n.midi, keyAlt, k);
-      let staff = mode === "both" ? (n.hand === "R" ? "treble" : "bass") : mode;
-      if (mode === "both") {
+    const on = (x, d) => Math.abs(x * d - Math.round(x * d)) < 0.04;
+    const addPiece = (n, segStart, segEnd, prevRef) => {
+      const kf = keyAt(keys, segStart);
+      const sp = spell(n.midi, kf.alt, kf.k);
+      let staff = prevRef ? prevRef.staff : (mode === "both" ? (n.hand === "R" ? "treble" : "bass") : mode);
+      if (!prevRef && mode === "both") {
         const other = staff === "treble" ? "bass" : "treble";
         if (ledgerCount(sp.step, staff) > 3 && ledgerCount(sp.step, other) < ledgerCount(sp.step, staff)) staff = other;
       }
       // very high or very low notes are written an octave (or two) closer, with an 8va mark
       let step = sp.step, ott = 0;
-      while (ledgerCount(step, staff) > 4) { const high = step > STAFF_BOT[staff] + 8; step += high ? -7 : 7; ott += high ? 1 : -1; }
-      // an accidental is written once and then lasts until the bar line
-      const bar = Math.floor(n.start / bpb + 1e-6), key = bar + "|" + staff + "|" + step;
-      const inForce = key in inBar ? inBar[key] : keyAlt[((sp.step % 7) + 7) % 7];
-      const acc = sp.alt === inForce ? null : sp.alt;
-      inBar[key] = sp.alt;
+      if (prevRef && prevRef.kf === kf) { step = prevRef.head.step; ott = prevRef.head.ott; }
+      else { while (ledgerCount(step, staff) > 4) { const high = step > STAFF_BOT[staff] + 8; step += high ? -7 : 7; ott += high ? 1 : -1; } }
+      // an accidental is written once and then lasts until the bar line; a tied continuation skips it unless the key changed
+      const bar = Math.floor(segStart / bpb + 1e-6), key = bar + "|" + kf.beat + "|" + staff + "|" + step;
+      let acc = null;
+      if (!prevRef || prevRef.kf !== kf) {
+        const inForce = key in inBar ? inBar[key] : kf.alt[((sp.step % 7) + 7) % 7];
+        acc = sp.alt === inForce ? null : sp.alt;
+        inBar[key] = sp.alt;
+      }
+      const segDur = (segEnd - segStart) / q, from = segStart / q, to = segEnd / q;
+      const segTriplet = (!on(from, 8) || !on(to, 8)) && on(from, 12) && on(to, 12);
+      const val = noteValue(segDur, segTriplet);
+      if (val.beats * q < minBeats) minBeats = val.beats * q;
+      const gk = staff + "|" + (mapped ? n.hand : "") + "|" + Math.round(segStart * 32) + "|" + val.id;
+      let it = groups.get(gk);
+      if (!it) { it = { start: segStart, staff, val, heads: [] }; groups.set(gk, it); items.push(it); }
+      const head = { n, step, ott, acc, tied: !!prevRef };
+      it.heads.push(head);
+      if (prevRef) ties.push({ fromItem: prevRef.it, fromHead: prevRef.head, toItem: it, toHead: head, staff, n });
+      return { it, head, staff, kf };
+    };
+    notes.forEach((n) => {
       const gap = nextStart.has(n) ? nextStart.get(n) - n.start : 0;
       // a length that is already a proper note value is kept (the gap after it is a rest);
       // a slightly short one, as people really play, is written up to the next note
-      const own = n.dur / q, from = n.start / q, to = from + own, on = (x, d) => Math.abs(x * d - Math.round(x * d)) < 0.04;
+      const own = n.dur / q, from = n.start / q, to = from + own;
       const triplet = (!on(from, 8) || !on(to, 8)) && on(from, 12) && on(to, 12); // on the grid of thirds, off the ordinary one
       const proper = VALUES.some((v) => (!v.trip || triplet) && Math.abs(own / v.beats - 1) < 0.07);
-      const val = noteValue(!proper && gap > 0 && gap <= 4.5 * q && n.dur >= 0.55 * gap ? gap / q : own, triplet);
-      if (val.beats * q < minBeats) minBeats = val.beats * q;
-      const gk = staff + "|" + Math.round(n.start * 32) + "|" + val.id;
-      let it = groups.get(gk);
-      if (!it) { it = { start: n.start, staff, val, heads: [] }; groups.set(gk, it); items.push(it); }
-      it.heads.push({ n, step, ott, acc });
+      const rawEnd = n.start + (!proper && gap > (mapped ? n.dur : 0) && gap <= 4.5 * q && n.dur >= 0.55 * gap ? gap : n.dur);
+      const firstBarEnd = (Math.floor(n.start / bpb + 1e-6) + 1) * bpb;
+      if (!mapped || rawEnd <= firstBarEnd + 0.06 * q) {
+        addPiece(n, n.start, rawEnd, null);
+      } else {
+        let segStart = n.start, prevRef = null;
+        while (segStart < rawEnd - 0.06 * q) {
+          const nextBar = (Math.floor(segStart / bpb + 1e-6) + 1) * bpb;
+          const segEnd = rawEnd <= nextBar + 0.06 * q ? rawEnd : nextBar;
+          if (segEnd - segStart >= 0.06 * q) prevRef = addPiece(n, segStart, segEnd, prevRef);
+          segStart = nextBar;
+        }
+      }
     });
+    ties.sort((a, b) => a.fromItem.start - b.fromItem.start);
     items.forEach((it) => {
       it.heads.sort((a, b) => a.step - b.step);
       const mid = STAFF_BOT[it.staff] + 4, lo = it.heads[0].step, hi = it.heads[it.heads.length - 1].step;
@@ -1574,8 +1623,14 @@
     notes.forEach((n) => { if (Math.abs(n.start * 4 - Math.round(n.start * 4)) < 0.13) onGrid++; });
     const freeTime = notes.length > 0 && onGrid / notes.length < 0.85;
     const rests = [], bars = Math.round(g.totalBeats / bpb), sizes = compound ? [3, 1.5, 0.5, 0.25] : [4, 2, 1, 0.5, 0.25];
-    staves.forEach((st) => {
-      const spans = items.filter((it) => it.staff === st).map((it) => { const a = Math.round(it.start * 4) / 4; return [a, a + it.val.beats * q]; }).sort((x, y) => x[0] - y[0]);
+    const hands = mode === "both" ? ["R", "L"] : [hasL ? "L" : "R"];
+    hands.forEach((h) => {
+      const st = mode === "both" ? (h === "R" ? "treble" : "bass") : mode;
+      const spans = items.filter((it) => mapped ? it.heads[0].n.hand === h : it.staff === st).map((it) => {
+        // A third of a beat rounded to a sixteenth can create a phantom rest.
+        const a = mapped && on(it.start / q, 12) ? Math.round(it.start / q * 12) * q / 12 : Math.round(it.start * 4) / 4;
+        return [a, a + it.val.beats * q];
+      }).sort((x, y) => x[0] - y[0]);
       let si = 0;
       for (let b = 0; b < bars; b++) {
         const b0 = b * bpb, b1 = b0 + bpb, gaps = [];
@@ -1586,21 +1641,21 @@
           p = Math.max(p, Math.min(b1, spans[i][1]));
         }
         if (p < b1 - 0.01) gaps.push([p, b1]);
-        if (gaps.length === 1 && gaps[0][0] <= b0 + 0.01 && gaps[0][1] >= b1 - 0.01) { rests.push({ staff: st, start: b0, beats: 4, len: bpb, bar: true }); continue; }
+        if (gaps.length === 1 && gaps[0][0] <= b0 + 0.01 && gaps[0][1] >= b1 - 0.01) { rests.push({ staff: st, hand: h, start: b0, beats: 4, len: bpb, bar: true }); continue; }
         gaps.forEach(([a, z]) => {
           let at = a;
           while (z - at > 0.2 * q) {
             let v = 0; // the rest's value in crotchets; it lasts v * q of the song's beats
             for (const o of sizes) { const r = (at - b0) / (o * q); if (o * q <= z - at + 0.01 && Math.abs(r - Math.round(r)) < 0.02) { v = o; break; } }
             if (!v) break;
-            if (!(freeTime && v < 1)) rests.push({ staff: st, start: at, beats: v, len: v * q, bar: false });
+            if (!(freeTime && v < 1)) rests.push({ staff: st, hand: h, start: at, beats: v, len: v * q, bar: false });
             at += v * q;
           }
         });
       }
     });
     rests.sort((a, b) => a.start - b.start);
-    return { k, mode, items, rests, sig, compound, minBeats: Math.max(0.25, minBeats) };
+    return { k, keys, mode, items, ties, rests, sig, compound, minBeats: Math.max(0.25, minBeats) };
   }
 
   function staveColors(dark) {
@@ -1700,9 +1755,23 @@
     const top = { treble: y0, bass: both ? y0 + (4 + gap) * s : y0 };
     const staves = both ? ["treble", "bass"] : [S.mode];
     const yOf = (staff, step) => top[staff] + 4 * s - (step - STAFF_BOT[staff]) * s / 2;
-    const nk = Math.abs(S.k), xLeft = Math.max(8, s * 0.9), xKey = xLeft + 3.4 * s, xTime = xKey + nk * 1.05 * s + (nk ? 0.5 * s : 0);
+    const maxNk = S.keys.reduce((m, e) => Math.max(m, Math.abs(e.k)), 0);
+    const xLeft = Math.max(8, s * 0.9), xKey = xLeft + 3.4 * s, xTime = xKey + maxNk * 1.05 * s + (maxNk ? 0.5 * s : 0);
     const headEnd = xTime + (S.sig[0] > 9 ? 3.1 : 2.3) * s, xNow = headEnd + 3.0 * s;
     const ppb = Math.min(16 * s, Math.max((W - xNow) / (4 * bpb), (1.9 * s) / S.minBeats));
+    // Make room for the double bar and signature without jumping the playhead.
+    // Spread the extra distance over the last sixteenth before each change.
+    const keySpace = (at) => {
+      let space = 0;
+      for (let i = 1; i < S.keys.length; i++) {
+        const remaining = S.keys[i].beat - at;
+        if (remaining >= 0.25) break;
+        space += 5 * s * (1 - Math.max(0, remaining) * 4);
+      }
+      return space;
+    };
+    const nowSpace = keySpace(beat);
+    const xAt = (at) => xNow + (at - beat) * ppb + keySpace(at) - nowSpace;
     const yTop = top[staves[0]], yBot = top[staves[staves.length - 1]] + 4 * s;
     const lines = (x1, x2) => {
       c.fillStyle = col.line;
@@ -1718,7 +1787,7 @@
       if (bm.frame === frame) return bm;
       bm.frame = frame;
       const its = bm.items, up = bm.up, n = its.length;
-      const sx = (it) => xNow + (it.start - beat) * ppb + (up ? hw - 0.05 * s : -hw + 0.05 * s);
+      const sx = (it) => xAt(it.start) + (up ? hw - 0.05 * s : -hw + 0.05 * s);
       const tip = (it) => (up ? yOf(it.staff, it.heads[it.heads.length - 1].step) - 3.1 * s : yOf(it.staff, it.heads[0].step) + 3.1 * s);
       const x0 = sx(its[0]), x1 = sx(its[n - 1]);
       let slope = x1 > x0 ? (tip(its[n - 1]) - tip(its[0])) / (x1 - x0) : 0;
@@ -1737,13 +1806,45 @@
     c.save();
     c.beginPath(); c.rect(headEnd, 0, Math.max(0, W - headEnd), H); c.clip();
     c.font = "600 " + Math.max(9, Math.round(s * 1.05)) + "px " + FONT; c.textAlign = "left"; c.textBaseline = "alphabetic";
+    const drawKeySig = (x0, k, prevK, stepX, color, targets = staves) => {
+      const cnt = Math.abs(k);
+      if (cnt > 0) {
+        const kind = k > 0 ? "sharp" : "flat", type = k > 0 ? 1 : -1;
+        targets.forEach((st) => {
+          for (let i = 0; i < cnt; i++) drawAccidental(c, type, x0 + (i + 0.5) * stepX, yOf(st, KEYSIG_STEP[kind][i] - (st === "bass" ? 14 : 0)), s, color);
+        });
+      } else if (prevK) {
+        const pcnt = Math.abs(prevK), kind = prevK > 0 ? "sharp" : "flat";
+        targets.forEach((st) => {
+          for (let i = 0; i < pcnt; i++) drawAccidental(c, 0, x0 + (i + 0.5) * stepX, yOf(st, KEYSIG_STEP[kind][i] - (st === "bass" ? 14 : 0)), s, color);
+        });
+      }
+    };
+    const keyChangeAtBar = (b) => {
+      const bt = b * bpb;
+      for (let i = 1; i < S.keys.length; i++) if (Math.abs(S.keys[i].beat - bt) < 1e-4) return { kc: S.keys[i], prevK: S.keys[i - 1].k };
+      return null;
+    };
     const firstBar = Math.max(0, Math.floor((beat - (xNow - headEnd) / ppb) / bpb));
     for (let b = firstBar; b * bpb <= g.totalBeats + 1e-6; b++) {
-      const x = Math.round(xNow + (b * bpb - beat) * ppb - 1.3 * s);
-      if (x > W) break;
-      if (x < headEnd) continue;
-      c.fillStyle = col.bar; c.fillRect(x, yTop, 1, yBot - yTop);
-      if (b * bpb < g.totalBeats) { c.fillStyle = col.soft; c.fillText(String(b + 1), x + 4, yTop - 0.7 * s); }
+      const ch = keyChangeAtBar(b);
+      if (ch) {
+        const count = Math.abs(ch.kc.k) || Math.abs(ch.prevK), stepX = Math.min(0.95 * s, (3.2 * s) / Math.max(1, count));
+        const xNote = xAt(b * bpb);
+        const xKey0 = xNote - 1.25 * s - count * stepX;
+        const xBar = Math.round(xKey0 - 0.25 * s);
+        if (xBar > W) break;
+        if (xNote < headEnd) continue;
+        c.fillStyle = col.bar; c.fillRect(xBar - 3, yTop, 1, yBot - yTop); c.fillRect(xBar, yTop, 1, yBot - yTop);
+        if (b * bpb < g.totalBeats) { c.fillStyle = col.soft; c.fillText(String(b + 1), xBar + 4, yTop - 0.7 * s); }
+        drawKeySig(xKey0, ch.kc.k, ch.prevK, stepX, col.ink);
+      } else {
+        const x = Math.round(xAt(b * bpb) - 1.3 * s);
+        if (x > W) break;
+        if (x < headEnd) continue;
+        c.fillStyle = col.bar; c.fillRect(x, yTop, 1, yBot - yTop);
+        if (b * bpb < g.totalBeats) { c.fillStyle = col.soft; c.fillText(String(b + 1), x + 4, yTop - 0.7 * s); }
+      }
     }
 
     // notes
@@ -1756,7 +1857,7 @@
     for (let i = lo; i < items.length; i++) {
       const it = items[i];
       if (it.start > tMax) break;
-      const x = xNow + (it.start - beat) * ppb, st = it.staff, v = it.val, heads = it.heads;
+      const x = xAt(it.start), st = it.staff, v = it.val, heads = it.heads;
       const past = x < xNow - 1 ? Math.max(0, 1 - (xNow - x) / (xNow - headEnd)) : 1;
       const first = heads[0].n, hand = first.hand === "R" ? col.R : col.L;
       const allHit = heads.every((h) => gone(h.n));
@@ -1808,6 +1909,15 @@
           c.stroke();
         }
       }
+      // A triplet may be un-beamed when another voice starts at the same time.
+      if (g.keys?.length && v.trip && !it.beam) {
+        c.save();
+        c.font = "italic 700 " + Math.max(8, Math.round(s * 1.15)) + "px " + FONT;
+        c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillText("3", x, it.up ? yLo + 1.35 * s : yHi - 1.35 * s);
+        if (it.up) inkLow = Math.max(inkLow, yLo + 1.9 * s);
+        c.restore();
+      }
       // heads, accidentals, dots
       let accCol = 0, lastAccStep = -99;
       for (let j = heads.length - 1; j >= 0; j--) {
@@ -1843,14 +1953,54 @@
       }
       // letter names are drawn after the notes. Notes that sound together on one stave share a stack.
       if (names) {
-        const sk = st + "|" + Math.round(it.start * 32);
-        let stk = stacks.get(sk);
-        if (!stk) { stk = { x, st, past, ink: inkLow, heads: [] }; stacks.set(sk, stk); }
-        stk.ink = Math.max(stk.ink, inkLow);
-        heads.forEach((h) => stk.heads.push(h));
+        const fresh = heads.filter((h) => !h.tied);
+        if (fresh.length) {
+          const sk = st + "|" + Math.round(it.start * 32);
+          let stk = stacks.get(sk);
+          if (!stk) { stk = { x, st, past, ink: inkLow, heads: [] }; stacks.set(sk, stk); }
+          stk.ink = Math.max(stk.ink, inkLow);
+          fresh.forEach((h) => stk.heads.push(h));
+        }
       }
       c.globalAlpha = 1;
     }
+
+    // ties across bar lines
+    const ties = S.ties || [];
+    lo = 0; hi = ties.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (ties[m].fromItem.start < tMin - bpb) lo = m + 1; else hi = m; }
+    for (let i = lo; i < ties.length; i++) {
+      const t = ties[i];
+      if (t.fromItem.start > tMax) break;
+      if (t.toItem.start < tMin) continue;
+      const x1 = xAt(t.fromItem.start) + t.fromHead.side * (2 * hw - 0.1 * s);
+      const x2 = xAt(t.toItem.start) + t.toHead.side * (2 * hw - 0.1 * s);
+      const pad = Math.min(0.55 * s, (x2 - x1) * 0.22), ax = x1 + pad, bx = x2 - pad;
+      if (bx <= ax + 0.2 * s) continue;
+      const y1 = yOf(t.staff, t.fromHead.step), y2 = yOf(t.staff, t.toHead.step);
+      const hs = t.fromItem.heads;
+      let dir = t.fromItem.up ? 1 : -1;
+      if (hs.length > 1) {
+        if (t.fromHead === hs[hs.length - 1]) dir = -1;
+        else if (t.fromHead === hs[0]) dir = 1;
+      }
+      const ay = y1 + dir * 0.42 * s, by = y2 + dir * 0.42 * s;
+      const arch = Math.max(0.55 * s, Math.min(1.4 * s, (bx - ax) * 0.14));
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      const outerY = my + dir * (arch + 0.16 * s), innerY = my + dir * Math.max(0.25 * s, arch - 0.06 * s);
+      const miss = t.n.status === "miss";
+      const past = x2 < xNow - 1 ? Math.max(0, 1 - (xNow - x2) / (xNow - headEnd)) : 1;
+      c.globalAlpha = (gone(t.n) ? 0.38 : miss ? 0.85 : 1) * past;
+      if (c.globalAlpha <= 0.02) continue;
+      c.fillStyle = miss ? col.miss : t.n.hand === "R" ? col.R : col.L;
+      c.beginPath();
+      c.moveTo(ax, ay);
+      c.quadraticCurveTo(mx, outerY, bx, by);
+      c.quadraticCurveTo(mx, innerY, ax, ay);
+      c.closePath();
+      c.fill();
+    }
+    c.globalAlpha = 1;
 
     // letter names: a row just under the stave, lower where a note itself reaches down there
     if (names) {
@@ -1864,7 +2014,7 @@
           const miss = h.n.status === "miss";
           c.globalAlpha = (gone(h.n) ? 0.38 : miss ? 0.85 : 1) * stk.past;
           c.fillStyle = miss ? col.miss : h.n.hand === "R" ? col.R : col.L;
-          c.fillText(h.name || (h.name = nameIn(g, h.n.midi, false)), stk.x, ty);
+          c.fillText(h.name || (h.name = nameIn(g, h.n.midi, false, h.n.start)), stk.x, ty);
           ty += step;
         });
       });
@@ -1879,12 +2029,12 @@
       const r = rests[i];
       if (r.start > tMax) break;
       // a whole-bar rest sits in the middle of its bar
-      const x = xNow + ((r.bar ? r.start + r.len / 2 : r.start) - beat) * ppb - (r.bar ? 1.3 * s : 0);
+      const x = xAt((r.bar ? r.start + r.len / 2 : r.start)) - (r.bar ? 1.3 * s : 0);
       if (x > W + 2 * s) continue;
       const past = x < xNow - 1 ? Math.max(0, 1 - (xNow - x) / (xNow - headEnd)) : 1;
       c.globalAlpha = (r.start + r.len <= beat + 1e-6 ? 0.38 : 0.9) * past;
       if (c.globalAlpha <= 0.02) continue;
-      drawRest(c, r.beats, x, top[r.staff] + 2 * s, s, r.staff === "treble" ? col.R : col.L);
+      drawRest(c, r.beats, x, top[r.staff] + 2 * s, s, (r.hand || (r.staff === "treble" ? "R" : "L")) === "R" ? col.R : col.L);
     }
     c.globalAlpha = 1;
     c.restore();
@@ -1902,11 +2052,11 @@
     c.fillStyle = fade; c.fillRect(headEnd, 0, 1.8 * s, H);
     lines(xLeft, headEnd + 1.8 * s);
     c.fillStyle = col.line; c.fillRect(Math.round(xLeft), yTop, 1.5, yBot - yTop);
+    const headKey = keyAt(S.keys, beat);
     staves.forEach((st) => {
       if (st === "treble") drawTreble(c, xLeft + 1.7 * s, top.treble + 3 * s, s, col.ink);
       else drawBass(c, xLeft + 1.55 * s, top.bass + s, s, col.ink);
-      const kind = S.k > 0 ? "sharp" : "flat";
-      for (let i = 0; i < nk; i++) drawAccidental(c, S.k > 0 ? 1 : -1, xKey + (i + 0.5) * 1.05 * s, yOf(st, KEYSIG_STEP[kind][i] - (st === "bass" ? 14 : 0)), s, col.ink);
+      drawKeySig(xKey, headKey.k, 0, 1.05 * s, col.ink, [st]);
       c.fillStyle = col.ink; c.font = "800 " + Math.round(2.3 * s) + "px " + FONT; c.textAlign = "center"; c.textBaseline = "middle";
       const xT = xTime + (S.sig[0] > 9 ? 1.4 : 1.0) * s;
       c.fillText(String(S.sig[0]), xT, top[st] + 1.05 * s);
@@ -2485,7 +2635,7 @@
           const st = g.handSt || {}, one = (s) => (s ? { on: s.on, x0: Math.round(s.x0), drop: +s.drop.toFixed(2), pressed: s.f.map((f, i) => (f.pr > 0.5 ? FINGER_ORDER[s === st.L ? "L" : "R"][i] + ":" + f.m : null)).filter(Boolean) } : null);
           return { shown: handsRef.current, L: one(st.L), R: one(st.R) };
         },
-        stave() { const S = g.stave || (g.stave = buildStave(g)); return { key: S.k, mode: S.mode, items: S.items.length, on: !!staveRef.current }; },
+        stave() { const S = g.stave || (g.stave = buildStave(g)); return { key: S.k, keys: S.keys.map((e) => [e.beat, e.k]), mode: S.mode, items: S.items.length, ties: (S.ties || []).length, rests: (S.rests || []).length, on: !!staveRef.current }; },
         injectNotes(midis) { const now = performance.now(); return (midis || []).map((m) => onHeard(g, m, now, 0)); },
         /* where a key is on the page (centre of its lower half), for tap tests */
         keyPoint(midi) {
