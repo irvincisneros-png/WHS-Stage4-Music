@@ -138,6 +138,14 @@
       }).catch(() => {});
     });
   }
+  // A shared link can open directly on the player, before the first gesture.
+  // Decode silently so the first chord uses the same piano as the rest.
+  function preparePiano() {
+    if (decodeStarted) return;
+    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!Offline) return;
+    try { decodeSamples(new Offline(1, 1, 44100)); } catch { /* retry on gesture */ }
+  }
   function nearestSample(midi) {
     let best = null;
     for (const m in sampleBuf) {
@@ -445,7 +453,7 @@
   preloadSamples();
 
   window.MusicAudio = {
-    resume, playPiano, playPluck, playPluckHz, playAcoustic, playAcousticHz, playChord,
+    resume, preparePiano, playPiano, playPluck, playPluckHz, playAcoustic, playAcousticHz, playChord,
     playKick, playSnare, playHat, playClap, playTom, playCrash,
     ding, click, hzFromName, midiFromName,
     // Used by Falling Notes: share the page's AudioContext and (for the

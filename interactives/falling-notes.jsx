@@ -255,7 +255,7 @@
   }
   /* how long a model lasts in seconds */
   function songSecs(m) {
-    const t = m.tempo;
+    const t = m.take?.tm || m.tempo;
     if (!t || !t.length) return (m.totalBeats / m.bpm) * 60;
     let s = 0;
     for (let i = 0; i < t.length; i++) { const a = i ? t[i][0] : 0, z = i + 1 < t.length ? t[i + 1][0] : m.totalBeats; if (z > a) s += (z - a) / t[i][1] * 60; }
@@ -314,7 +314,7 @@
       if (chordDone(g.waitChord)) { g.waiting = false; g.waitChord = null; } else return;
     }
     // Do not count the frame before Play was pressed against the first note.
-    if (g.firstFrame && o.demo) { dt = 0; now = performance.now(); }
+    if (g.firstFrame && o.demo) dt = 0;
     g.firstFrame = false;
     let nb = g.beat + dt * bps;
     const change = g.tempo && g.tempo[(g.tempoIdx || 0) + 1];
@@ -1106,7 +1106,7 @@
         for (let i = 0; i < arr.length; i++) {
           const m = arr[i], t = g.flash[m];
           if (!t) continue;
-          const a = 1 - (now - t) / FLASH_MS;
+          const a = 1 - Math.max(0, now - t) / FLASH_MS;
           if (a <= 0) continue;
           const k = keys[m], hd = HAND_BY_IDX[fx.hand[m]];
           c.globalAlpha = (dark ? 0.9 : 0.6) * a; c.fillStyle = fx.hand[m] ? G.beamL : G.beamR;
@@ -1728,7 +1728,11 @@
       }
     });
     rests.sort((a, b) => a.start - b.start);
-    return { k, keys, mode, items, ties, rests, sig, compound, minBeats: Math.max(0.25, minBeats) };
+    // Reserve space for high octave chords without moving the upper note
+    // down onto the lower one or cropping it at the edge of the canvas.
+    const highOctave = items.some(it => it.staff === "treble" && it.heads.some(h =>
+      h.step > STAFF_BOT.treble + 12 && it.heads.some(other => other.step === h.step - 7)));
+    return { k, keys, mode, items, ties, rests, sig, compound, highOctave, minBeats: Math.max(0.25, minBeats) };
   }
 
   function staveColors(dark) {
@@ -1821,7 +1825,7 @@
     const names = !!g.opts.staveNames;                          // letter names under the notes
     // spacing between stave lines, from the height: room for ledger lines above, between and below
     // (more room between and below when the letters are shown)
-    const above = both || names ? 3 : 3.25, gap = names ? 7 : 4.5, below = both ? (names ? 4.5 : 3) : (names ? 5 : 3.25);
+    const above = S.highOctave ? 5.5 : both || names ? 3 : 3.25, gap = names ? 7 : 4.5, below = both ? (names ? 4.5 : 3) : (names ? 5 : 3.25);
     const span = both ? 8 + gap : 4;
     const s = Math.max(4.5, Math.min(13, H / (above + span + below)));
     const y0 = (H - span * s) * above / (above + below);        // top line of the upper stave
@@ -2424,6 +2428,7 @@
 
   function FallingPlayer({ meta, sharePath, linkOptions, onChangeSong, stage, setStage, immersive, toggleImmersive, canImmersive, soundOn, onEnableSound }) {
     const saved = React.useMemo(readSettings, []);
+    React.useEffect(() => { window.MusicAudio?.preparePiano?.(); }, []);
     const gameRef = React.useRef(null);
     if (!gameRef.current || gameRef.current.meta !== meta) gameRef.current = newGame(meta);
     const g = gameRef.current;
@@ -2678,7 +2683,13 @@
       const lv = live.current;
 
       const tick = (now) => {
-        const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
+        // Loading the keyboard can delay the first frames. Keep demo audio
+        // on elapsed time through short stalls, but cap animation steps and
+        // avoid jumping ahead when the browser returns from a long pause.
+        const demoing = g.playing && g.opts.demo;
+        if (demoing) now = Math.max(now, performance.now());
+        const elapsed = Math.max(0, (now - last) / 1000); last = now;
+        const dt = Math.min(0.1, elapsed);
         const cv = canvasRef.current;
         // 1) listen
         if (MIC.listening) {
@@ -2702,7 +2713,7 @@
           } else if (detRef.current.st.size) detRef.current.reset();
         }
         // 2) advance
-        update(g, dt, now, hooks);
+        update(g, demoing && elapsed <= 0.5 ? elapsed : dt, now, hooks);
         if (g.finished && g.result && g.result.newBest === undefined) g.result.newBest = g.key !== "custom" && !g.result.practice && g.result.pct > 0 && g.result.pct > prevBest.current;
         // 3) draw
         if (cv) {
